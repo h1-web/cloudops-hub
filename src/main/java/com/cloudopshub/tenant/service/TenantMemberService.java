@@ -22,6 +22,12 @@ public class TenantMemberService {
 		return Optional.ofNullable(tenantMemberMapper.selectByTenantAndUser(tenantId, userId));
 	}
 
+	public TenantRole requireMemberRole(long tenantId, long callerUserId) {
+		return findMember(tenantId, callerUserId)
+				.orElseThrow(TenantMembershipRequiredException::new)
+				.getRole();
+	}
+
 	public TenantMember addMember(long tenantId, long userId, TenantRole role) {
 		TenantMember member = new TenantMember();
 		member.setTenantId(tenantId);

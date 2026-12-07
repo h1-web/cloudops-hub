@@ -53,6 +53,14 @@
 
 2026-12-07 23:03 和 23:05，扩展后的 14 个用例在同一 MySQL V2 测试库连续两轮全部通过，每轮 0 失败、0 错误、0 跳过。新增用例分别验证并发加入只提交一条成员记录、Service 拒绝空角色、数据库拒绝 SQL NULL。两轮 Flyway 均确认无待执行迁移。Day 3 补验完成。
 
+## Day 4 · 查询本人在租户中的角色
+
+- 已实现 `GET /api/v1/tenants/{tenantId}/members/me`。接口先检查服务端 `PlatformUserPrincipal`，再校验租户 ID。Service 复用按租户和用户双条件查询，未加入和租户不存在统一返回 403。定义的成功和错误响应均设置 `Cache-Control: no-store`。
+- `./mvnw.cmd --batch-mode --no-transfer-progress '-Dcloudops.mysql.integration=false' test` 成功。新增 MockMvc 用例 13 个通过，整套测试 14 个通过、0 个失败、0 个错误、10 个跳过。真实 MySQL 测试按开关跳过。
+- 2026-12-07 23:19，开启 `-Dcloudops.mysql.integration=true` 的全量验收通过。最新 Surefire 报告合计 29 个通过、0 个失败、0 个错误、0 个跳过。其中上下文冒烟 1 个、MockMvc Web 层 13 个、真实 MySQL Web 集成 1 个、Day 2–3 数据层回归 14 个。Flyway 校验了两条迁移，确认 `cloudops_hub_test` 已处于 V2，无待执行迁移。
+- 真实 MySQL Web 集成通过 MockMvc 在测试请求中注入受控 `PlatformUserPrincipal`，经过真实 Controller、Service 和 Mapper 查询。小林在甲公司和乙公司均得到 200，`tenantId` 与各自租户一致，角色分别为 `ADMIN` 和 `MEMBER`。查询未加入的丙公司返回 `403 TENANT_MEMBERSHIP_REQUIRED`，匿名请求和仅携带伪造 `X-User-Id` 的请求均返回 401。Web 层测试同时确认伪造的请求头或 `userId` 参数无法覆盖已认证调用方，未加入和租户不存在时返回相同的 403。
+- 真实用户登录待接入。接入正式认证后，再使用真实登录身份验证接口的 200 和 403。
+
 ## 后续更新
 
 每次完成开发任务后记录日期、任务、可核实成果、实际检查、未覆盖项和下一步。先保留原始验证结果，再据此更新状态。有提交时附短哈希，有阻塞时注明解除条件。
