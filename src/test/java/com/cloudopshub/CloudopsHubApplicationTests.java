@@ -1,10 +1,22 @@
 package com.cloudopshub;
 
+import com.cloudopshub.identity.mapper.PlatformUserMapper;
+import com.cloudopshub.tenant.mapper.TenantMemberMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
-@SpringBootTest
+@SpringBootTest(properties = {
+		"spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration",
+		"spring.flyway.enabled=false"
+})
 class CloudopsHubApplicationTests {
+
+	@MockitoBean
+	private PlatformUserMapper platformUserMapper;
+
+	@MockitoBean
+	private TenantMemberMapper tenantMemberMapper;
 
 	@Test
 	void contextLoads() {

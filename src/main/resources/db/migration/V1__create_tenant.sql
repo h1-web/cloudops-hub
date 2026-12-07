@@ -1,0 +1,7 @@
+CREATE TABLE tenant (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+    code VARCHAR(64) NOT NULL,
+    display_name VARCHAR(128) NOT NULL,
+    PRIMARY KEY (id),
+    CONSTRAINT uk_tenant_code UNIQUE (code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
