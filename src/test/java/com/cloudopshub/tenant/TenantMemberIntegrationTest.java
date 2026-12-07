@@ -1,13 +1,25 @@
 package com.cloudopshub.tenant;
 
 import java.sql.SQLException;
+import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.stream.Stream;
 
 import com.cloudopshub.identity.entity.PlatformUser;
 import com.cloudopshub.identity.mapper.PlatformUserMapper;
 import com.cloudopshub.identity.service.PlatformUserService;
 import com.cloudopshub.tenant.entity.Tenant;
+import com.cloudopshub.tenant.entity.TenantMember;
 import com.cloudopshub.tenant.entity.TenantRole;
 import com.cloudopshub.tenant.mapper.TenantMapper;
 import com.cloudopshub.tenant.service.TenantMemberAlreadyExistsException;
@@ -24,7 +36,11 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -40,15 +56,20 @@ class TenantMemberIntegrationTest {
 	private final PlatformUserService platformUserService;
 	private final TenantMemberService tenantMemberService;
 	private final JdbcTemplate jdbcTemplate;
+	private final TransactionTemplate independentTransaction;
 
 	@Autowired
 	TenantMemberIntegrationTest(TenantMapper tenantMapper, PlatformUserMapper platformUserMapper,
-			PlatformUserService platformUserService, TenantMemberService tenantMemberService, JdbcTemplate jdbcTemplate) {
+			PlatformUserService platformUserService, TenantMemberService tenantMemberService, JdbcTemplate jdbcTemplate,
+			PlatformTransactionManager transactionManager) {
 		this.tenantMapper = tenantMapper;
 		this.platformUserMapper = platformUserMapper;
 		this.platformUserService = platformUserService;
 		this.tenantMemberService = tenantMemberService;
 		this.jdbcTemplate = jdbcTemplate;
+		this.independentTransaction = new TransactionTemplate(transactionManager);
+		this.independentTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+		this.independentTransaction.setTimeout(30);
 	}
 
 	@Test
@@ -74,6 +95,76 @@ class TenantMemberIntegrationTest {
 			assertThat(member.getId()).isEqualTo(firstMemberId);
 			assertThat(member.getRole()).isEqualTo(TenantRole.ADMIN);
 		});
+	}
+
+	@Test
+	@Transactional(propagation = Propagation.NOT_SUPPORTED)
+	void concurrentDuplicateJoinCommitsExactlyOneMembership() throws Exception {
+		// Commit both parent rows before either worker starts its transaction.
+		MemberParents parents = independentTransaction.execute(status -> new MemberParents(
+				createTenant("Concurrent join tenant"),
+				platformUserService.createUser("concurrent-join-" + UUID.randomUUID()).getId()));
+
+		try {
+			ExecutorService workers = Executors.newFixedThreadPool(2);
+			try {
+				CyclicBarrier readyToInsert = new CyclicBarrier(2);
+				Future<TenantMember> admin = workers.submit(() -> joinAtBarrier(parents, TenantRole.ADMIN, readyToInsert));
+				Future<TenantMember> member = workers.submit(() -> joinAtBarrier(parents, TenantRole.MEMBER, readyToInsert));
+				List<TenantMember> successfulJoins = Stream.of(awaitJoin(admin), awaitJoin(member))
+						.flatMap(Optional::stream)
+						.toList();
+				assertThat(successfulJoins).hasSize(1);
+				TenantMember winner = successfulJoins.get(0);
+				assertThat(winner.getId()).isPositive();
+
+				independentTransaction.executeWithoutResult(status -> {
+					assertThat(countMemberships(parents.tenantId(), parents.userId())).isEqualTo(1);
+					assertThat(tenantMemberService.findMember(parents.tenantId(), parents.userId()))
+							.hasValueSatisfying(stored -> {
+								assertThat(stored.getId()).isEqualTo(winner.getId());
+								assertThat(stored.getRole()).isEqualTo(winner.getRole());
+							});
+				});
+			} finally {
+				workers.shutdownNow();
+				assertThat(workers.awaitTermination(10, TimeUnit.SECONDS))
+						.as("membership worker termination").isTrue();
+			}
+		} finally {
+			independentTransaction.executeWithoutResult(status -> {
+				jdbcTemplate.update("DELETE FROM tenant_member WHERE tenant_id = ? AND user_id = ?",
+						parents.tenantId(), parents.userId());
+				platformUserMapper.deleteById(parents.userId());
+				tenantMapper.deleteById(parents.tenantId());
+			});
+		}
+	}
+
+	@Test
+	void serviceRejectsNullRoleWithoutInsertingMembership() {
+		long tenantId = createTenant("Null service role tenant");
+		long userId = platformUserService.createUser("null-service-role-" + UUID.randomUUID()).getId();
+
+		assertThatThrownBy(() -> tenantMemberService.addMember(tenantId, userId, null))
+				.isInstanceOf(NullPointerException.class)
+				.hasMessage("Role is required");
+		assertThat(countMemberships(tenantId, userId)).isZero();
+	}
+
+	@Test
+	void databaseRejectsSqlNullRoleWithoutInsertingMembership() {
+		long tenantId = createTenant("Null SQL role tenant");
+		long userId = platformUserService.createUser("null-sql-role-" + UUID.randomUUID()).getId();
+
+		assertThatThrownBy(() -> jdbcTemplate.update(
+				"INSERT INTO tenant_member (tenant_id, user_id, role) VALUES (?, ?, NULL)", tenantId, userId))
+				.rootCause().isInstanceOfSatisfying(SQLException.class, error -> {
+					assertThat(error.getSQLState()).isEqualTo("23000");
+					assertThat(error.getErrorCode()).isEqualTo(1048);
+					assertThat(error.getMessage()).contains("'role'");
+				});
+		assertThat(countMemberships(tenantId, userId)).isZero();
 	}
 
 	@Test
@@ -128,6 +219,40 @@ class TenantMemberIntegrationTest {
 		assertForeignKeyViolation(() -> platformUserMapper.deleteById(userId), 1217, 1451);
 	}
 
+	private TenantMember joinAtBarrier(MemberParents parents, TenantRole role, CyclicBarrier readyToInsert) {
+		return independentTransaction.execute(status -> {
+			try {
+				readyToInsert.await(10, TimeUnit.SECONDS);
+			} catch (InterruptedException exception) {
+				Thread.currentThread().interrupt();
+				throw new IllegalStateException("Membership worker was interrupted", exception);
+			} catch (BrokenBarrierException | TimeoutException exception) {
+				throw new IllegalStateException("Membership workers did not reach the insert barrier", exception);
+			}
+			TenantMember joined = tenantMemberService.addMember(parents.tenantId(), parents.userId(), role);
+			assertThat(joined.getRole()).isEqualTo(role);
+			return joined;
+		});
+	}
+
+	private static Optional<TenantMember> awaitJoin(Future<TenantMember> join)
+			throws InterruptedException, ExecutionException, TimeoutException {
+		try {
+			return Optional.of(join.get(35, TimeUnit.SECONDS));
+		} catch (ExecutionException exception) {
+			if (exception.getCause() instanceof TenantMemberAlreadyExistsException conflict) {
+				assertThat(conflict).hasCauseInstanceOf(DuplicateKeyException.class);
+				return Optional.empty();
+			}
+			throw exception;
+		}
+	}
+
+	private Long countMemberships(long tenantId, long userId) {
+		return jdbcTemplate.queryForObject("SELECT COUNT(*) FROM tenant_member WHERE tenant_id = ? AND user_id = ?",
+				Long.class, tenantId, userId);
+	}
+
 	private static void assertForeignKeyViolation(ThrowingCallable operation, int genericCode, int detailedCode) {
 		assertThatThrownBy(operation).isInstanceOf(DataIntegrityViolationException.class)
 				.rootCause().isInstanceOfSatisfying(SQLException.class, error -> {
@@ -142,5 +267,8 @@ class TenantMemberIntegrationTest {
 		tenant.setDisplayName(displayName);
 		tenantMapper.insert(tenant);
 		return tenant.getId();
+	}
+
+	private record MemberParents(long tenantId, long userId) {
 	}
 }
