@@ -1,0 +1,54 @@
+# CloudOps Hub 开发进度
+
+基线核对日期为 2026-12-06，核对时分支为 `main`，HEAD 为 `22d9217`。阶段目标见 [ROADMAP.md](ROADMAP.md)。
+
+## 已完成
+
+| 里程碑 | 证据 |
+| --- | --- |
+| Day 1 · 初始化工程与 Git | 2026-12-05 的 `20e89d7`（`chore: initialize CloudOps Hub project`）包含单模块 POM、Maven Wrapper、启动类、应用名和上下文测试。 |
+| Day 1 · 本地启动和冒烟验收 | 前序学习聊天记录了启动验收。本地已有 Surefire 报告显示 1 个测试、0 个失败、0 个错误、0 个跳过。该报告是历史产物，建档时未重新运行 Maven、测试或应用。 |
+| Day 1 · 架构审查与工程规范 | 前序 Codex 架构审查记录了 Web 基线及持久化、安全和端到端验证的缺口。2026-12-05 的 `22d9217`（`docs: add CloudOps Hub development guidelines`）已提交根目录 [AGENTS.md](../AGENTS.md)。 |
+| 模式 B · 项目交接 | 已建立四份长期上下文文档。新聊天入口和任务收尾步骤见 [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md#codex-工作流模式-b)。 |
+
+## Day 2 · 已验收的本地环境
+
+- 本机 Java 和 `javac` 为 17.0.10，Windows Maven Wrapper 实测为 3.10.2。
+- 项目负责人已验收本机 MySQL 8.0.42，地址为 `127.0.0.1:3306`。专用账号 `cloudops_hub_test_app` 可以登录，权限限于 `cloudops_hub_test`，验收时库内为空。
+
+## Day 2 · 已完成的代码
+
+- [POM](../pom.xml) 接入 MyBatis-Plus Spring Boot 4 Starter、Spring Boot Flyway Starter 和 Flyway MySQL 模块。保留 Java 17、Spring Boot 4.0.10 和 MySQL Connector/J。
+- [V1 迁移](../src/main/resources/db/migration/V1__create_tenant.sql) 建立租户根表 `tenant`。`id` 自增并作为租户标识，`code` 全局唯一且非空，`display_name` 非空。后续租户业务表用 `tenant_id` 引用租户标识。
+- 默认测试继续运行上下文冒烟检查，排除数据源自动配置并关闭 Flyway。`TenantMapperIntegrationTest` 仅在 `-Dcloudops.mysql.integration=true` 时启用，自动使用 `mysql-it` profile。测试配置从 `CLOUDOPS_MYSQL_IT_URL`、`CLOUDOPS_MYSQL_IT_USERNAME`、`CLOUDOPS_MYSQL_IT_PASSWORD` 读取连接参数。普通应用运行使用 Spring Boot 外部化配置，例如 `SPRING_DATASOURCE_URL`、`SPRING_DATASOURCE_USERNAME`、`SPRING_DATASOURCE_PASSWORD`。
+- 集成测试调用 Mapper 插入租户，按生成的主键查回并核对主键、租户编码和显示名。测试事务结束时回滚业务记录，应用启动时执行的 Flyway 迁移保留在测试库。
+
+## Day 2 · 本次构建验证
+
+以下命令均通过 Windows Maven Wrapper 执行，并使用了 `--batch-mode --no-transfer-progress`。
+
+- `./mvnw.cmd dependency:tree` 成功。解析出 MyBatis-Plus `3.5.18`、Flyway 核心与 MySQL 模块 `11.14.1` 和 MySQL Connector/J `26.10.0`。Flyway 社区仓库的元数据请求返回 401 警告，依赖树仍解析成功。
+- `./mvnw.cmd compile` 成功，使用 Java 17 编译主代码。
+- `./mvnw.cmd '-Dcloudops.mysql.integration=false' test` 成功。跑通 1 个上下文冒烟测试，真实 MySQL 用例按条件跳过，0 个失败、0 个错误。本次未连接 MySQL 或执行迁移。
+
+## Day 2 · 真实 MySQL 集成测试已通过
+
+- 2026-12-06，项目负责人在同一测试库连续两次运行 `.\mvnw.cmd '-Dtest=TenantMapperIntegrationTest' '-Dcloudops.mysql.integration=true' test`。两次 Surefire 报告均为 1 个测试通过，0 个失败、错误或跳过。
+- 10:34 的首次报告显示 Flyway 成功应用 `V1 - create tenant`。10:35 的第二次报告显示当前版本为 `1`，校验了 1 个迁移，库已是最新状态。两次 Mapper 插入、按生成主键读取及字段断言均通过。
+- 项目负责人使用测试账号复核了 `cloudops_hub_test`：库内有 `tenant` 和 `flyway_schema_history` 两张表；迁移历史仅有一条 V1（`create tenant`，`success = 1`）；两次测试后查询 `tenant_count = 0`。Day 2 数据库基础设施验收完成。
+
+下一阶段为身份与租户，先明确租户、用户与成员关系的业务规则和授权边界。
+
+## Day 3 · 用户与租户成员数据层
+
+- 已确认平台用户可加入多个租户，每个租户内同一用户只有一条成员记录和一个角色。新增 Flyway V2，创建 `platform_user` 和 `tenant_member`。成员表通过联合唯一约束、两个 `RESTRICT` 外键及角色检查保护数据完整性。
+- `PlatformUserService.createUser` 在写入前去除首尾空白、按 `Locale.ROOT` 转为小写，并拒绝空白用户名。数据库使用 `utf8mb4_0900_as_ci` 对用户名做全局唯一约束。`TenantMemberService` 按 `tenant_id` 和 `user_id` 查询成员，重复加入抛出 `TenantMemberAlreadyExistsException`，原角色继续有效。
+- `TenantMemberIntegrationTest` 沿用 `mysql-it` 和 `cloudops.mysql.integration` 开关。测试覆盖小林的跨租户角色、未加入租户、重复加入、用户名判重、非法角色和外键，测试数据在各用例事务结束后回滚。
+- 已通过 `./mvnw.cmd --batch-mode --no-transfer-progress compile` 和 `./mvnw.cmd --batch-mode --no-transfer-progress '-Dcloudops.mysql.integration=false' test`。普通测试 1 个通过，Surefire 报告 7 个跳过、0 个失败或错误。本次未连接 MySQL 或执行 V2。
+- 2026-12-07 首次真实 MySQL 验收：测试账号已获测试库的 `REFERENCES` 权限，Flyway 已将数据库从 V1 迁移到 V2。两个测试类合计 11 个用例，9 个通过、2 个失败、0 个跳过。两项外键测试均在数据库拒绝违规操作后，因异常文本缺少预期的约束名而失败。
+- 已将外键断言改为检查 JDBC SQLState 和具体的 MySQL 外键错误码。修正后的测试代码编译通过，冒烟测试通过。
+- 2026-12-07 18:06 在同一测试库复跑，Flyway 确认当前版本为 V2，无待执行迁移。Surefire 记录租户回归测试 1 个、成员集成测试 10 个，合计 11 个全部通过，0 失败、0 错误、0 跳过。Day 3 用户与成员数据层验收完成。下一阶段需验证可信身份上下文和接口授权。
+
+## 后续更新
+
+每次完成开发任务后记录日期、任务、可核实成果、实际检查、未覆盖项和下一步。先保留原始验证结果，再据此更新状态。有提交时附短哈希，有阻塞时注明解除条件。
