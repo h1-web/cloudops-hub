@@ -57,9 +57,30 @@
 
 - 已实现 `GET /api/v1/tenants/{tenantId}/members/me`。接口先检查服务端 `PlatformUserPrincipal`，再校验租户 ID。Service 复用按租户和用户双条件查询，未加入和租户不存在统一返回 403。定义的成功和错误响应均设置 `Cache-Control: no-store`。
 - `./mvnw.cmd --batch-mode --no-transfer-progress '-Dcloudops.mysql.integration=false' test` 成功。新增 MockMvc 用例 13 个通过，整套测试 14 个通过、0 个失败、0 个错误、10 个跳过。真实 MySQL 测试按开关跳过。
-- 2026-12-07 23:19，开启 `-Dcloudops.mysql.integration=true` 的全量验收通过。最新 Surefire 报告合计 29 个通过、0 个失败、0 个错误、0 个跳过。其中上下文冒烟 1 个、MockMvc Web 层 13 个、真实 MySQL Web 集成 1 个、Day 2–3 数据层回归 14 个。Flyway 校验了两条迁移，确认 `cloudops_hub_test` 已处于 V2，无待执行迁移。
+- 2026-12-07 23:19，开启 `-Dcloudops.mysql.integration=true` 的全量验收通过。该次 Surefire 报告合计 29 个通过、0 个失败、0 个错误、0 个跳过。其中上下文冒烟 1 个、MockMvc Web 层 13 个、真实 MySQL Web 集成 1 个、Day 2–3 数据层回归 14 个。Flyway 校验了两条迁移，确认 `cloudops_hub_test` 已处于 V2，无待执行迁移。
 - 真实 MySQL Web 集成通过 MockMvc 在测试请求中注入受控 `PlatformUserPrincipal`，经过真实 Controller、Service 和 Mapper 查询。小林在甲公司和乙公司均得到 200，`tenantId` 与各自租户一致，角色分别为 `ADMIN` 和 `MEMBER`。查询未加入的丙公司返回 `403 TENANT_MEMBERSHIP_REQUIRED`，匿名请求和仅携带伪造 `X-User-Id` 的请求均返回 401。Web 层测试同时确认伪造的请求头或 `userId` 参数无法覆盖已认证调用方，未加入和租户不存在时返回相同的 403。
 - 真实用户登录待接入。接入正式认证后，再使用真实登录身份验证接口的 200 和 403。
+
+## 第一周交付验收
+
+2026-12-08（Day 5）第一周文档交付已完成。自本轮起按每周 5 个开发日、2 个休息日推进。当前处于「身份与租户」阶段。项目负责人决定跳过个人口头复盘，个人口述未进行，已提供以下参考答案。
+
+| 交付物 | 位置与验收依据 |
+| --- | --- |
+| 需求摘要 | [第一版需求](PROJECT_CONTEXT.md#第一版需求)。对照已有实现、[路线图](ROADMAP.md) 和[决策记录](DECISIONS.md) 核对使用者、场景、范围和验收条件。 |
+| 架构 | [当前架构](PROJECT_CONTEXT.md#当前架构)。按角色查询的 Controller、Service、Mapper 和 MySQL 集成测试核对调用链及身份边界。 |
+| 数据库设计 | [数据库设计](PROJECT_CONTEXT.md#数据库设计)。按 V1/V2 核对 ER 图字段、外键、唯一性、角色约束和限制删除行为。 |
+| API 契约 | [角色查询接口](PROJECT_CONTEXT.md#角色查询接口)。对照 Controller、DTO 和 MockMvc 断言核对参数范围、校验顺序、状态、响应字段和缓存头。 |
+
+Day 5 核对了 `target/surefire-reports/` 中 2026-12-07 23:19 的五份 `TEST-*.xml`，MySQL 开关均为 `true`，测试数依次为 1、13、1、1、13，合计 29 项全部通过。该结果属于 Day 4 历史验收。Day 5 只读报告和源文件，未重跑测试或连接数据库。
+
+### Day 5 复盘参考答案
+
+1. `platform_user` 保存全局唯一的平台用户身份。`tenant_member` 对每个租户与用户组合只保存一条成员关系，记录该用户在该租户的 `ADMIN` 或 `MEMBER` 角色。
+2. 服务端从受信任的 `PlatformUserPrincipal` 取得调用方 ID，用它和目标 `tenantId` 一起查成员关系。客户端自报的 `userId` 不参与身份认定。
+3. Day 4 成功用例通过 MockMvc 在请求中注入 Principal。29 项历史测试验证了既定范围，真实凭据验证与登录态仍待接入。
+
+下一轮入口是确认真实登录方式与账号来源，再实现可信身份到平台用户的映射，补齐真实登录下的租户授权验收。登录方式、成员管理流程以及订单、计费和 AI 助手的范围仍待项目负责人确认。 [阶段入口](ROADMAP.md#阶段与下一轮入口)
 
 ## 后续更新
 

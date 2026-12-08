@@ -4,6 +4,18 @@ CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理后端�
 
 学习目标是用真实的业务任务练习需求分析、架构设计、代码阅读、AI 代码审查、调试、测试与交付。每个功能都应能说明调用链、数据归属、失败场景和验收方法。
 
+## 第一版需求
+
+**使用者。** 企业租户内有管理员（`ADMIN`）和普通成员（`MEMBER`）。同一平台用户可以加入多家企业，并分别拥有各自的租户角色。平台开发与验收人员使用隔离的 MySQL 测试库和受控测试身份验证权限边界。
+
+| 产品范围 | 核心场景与验收条件 |
+| --- | --- |
+| 当前已实现 | 建立平台用户、企业租户和成员关系。用户名全局唯一，同一用户在同一租户最多一条成员记录，即使并发加入也只能成功一次。调用方可查询自己的租户角色。甲、乙公司各自返回对应角色，未加入的租户返回 403，缺少可信身份返回 401，可信身份下非法租户 ID 返回 400。数据层和 Web 用例已有历史验收记录。 |
+| 路线图已规划 | 先完成真实登录、可信身份映射和企业成员管理。后续逐步交付云账号接入、资源清单、同步与审计。按路线图验证租户隔离、凭据保护、同步幂等以及关键操作可追溯。 |
+| 尚未确定 | 登录方式与账号来源、成员邀请和角色管理的具体流程、首个云厂商与首批资源类型均待确认。订单、计费、AI 助手是否纳入产品以及优先级也待确认。 |
+
+第一周的验收范围是现有成员模型、受控身份下的角色查询，以及需求、架构、数据模型和接口文档。真实用户登录与正式授权链路的验收进入下一轮。 [路线图](ROADMAP.md) · [第一周验收记录](PROGRESS.md#第一周交付验收)
+
 ## 技术与实现基线
 
 | 领域 | 当前仓库和技术方向 |
@@ -12,7 +24,64 @@ CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理后端�
 | Web | 已声明 Spring MVC、Jakarta Bean Validation 对应的 Spring Boot Starter 和 Actuator。主入口是 [CloudopsHubApplication.java](../src/main/java/com/cloudopshub/CloudopsHubApplication.java)。 |
 | 持久化 | 已声明运行时 MySQL Connector/J。[应用配置](../src/main/resources/application.properties) 当前只设应用名。MySQL 8 测试库已完成 Flyway V1、V2 迁移及租户、平台用户和成员关系的数据层验收。 |
 | 安全与缓存 | Spring Security 和 Redis 按后续阶段接入。接入时机及理由见 [DECISIONS.md](DECISIONS.md)。 |
-| 测试 | 仓库含一个 [Spring 上下文冒烟测试](../src/test/java/com/cloudopshub/CloudopsHubApplicationTests.java)。另有显式启用的真实 MySQL Mapper 集成测试。实际验证记录见 [PROGRESS.md](PROGRESS.md)。 |
+| 测试 | 有 [Spring 上下文冒烟测试](../src/test/java/com/cloudopshub/CloudopsHubApplicationTests.java)、[Web 层测试](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerTest.java)，以及通过 `mysql-it` 和显式开关启用的 [Web 到 MySQL 集成测试](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerIntegrationTest.java) 与数据层回归。 |
+
+## 当前架构
+
+当前实现是一个 Maven 模块内的 Spring Boot 单体。实际落地的领域代码在 `identity` 和 `tenant`。`identity` 持有平台用户和调用方身份类型，`tenant` 持有企业租户、成员关系和角色自查接口。MyBatis-Plus 负责持久化访问，Flyway 管理 MySQL 表结构。
+
+以小林的用户 ID 为 `1001`、甲公司为 `101`、乙公司为 `102` 为例。
+
+1. 测试通过 MockMvc 在请求上注入 `PlatformUserPrincipal(1001)`。Controller 从 Servlet 请求读该 Principal，再校验 URL 中的租户 ID。`X-User-Id` 和 `userId` 参数既不能建立身份，也不能覆盖已注入的身份。 [身份类型](../src/main/java/com/cloudopshub/identity/security/PlatformUserPrincipal.java) · [Controller](../src/main/java/com/cloudopshub/tenant/controller/TenantMemberController.java)
+2. `TenantMemberService.requireMemberRole` 通过 `findMember` 查询成员。Mapper 同时绑定 `tenant_id` 和 `user_id`，查询条件分别为 `(101, 1001)` 和 `(102, 1001)`。MySQL 返回两条不同的成员记录，角色分别为 `ADMIN` 和 `MEMBER`。 [Service](../src/main/java/com/cloudopshub/tenant/service/TenantMemberService.java) · [Mapper](../src/main/java/com/cloudopshub/tenant/mapper/TenantMemberMapper.java)
+3. Controller 将目标租户 ID 和角色转换成 DTO。查不到成员记录时，Service 抛出成员权限异常，Controller 返回 403。 [成功 DTO](../src/main/java/com/cloudopshub/tenant/dto/MyTenantRoleResponse.java) · [错误 DTO](../src/main/java/com/cloudopshub/tenant/dto/ApiErrorResponse.java)
+
+当前受控身份只在测试请求中构造。普通运行时尚无登录或令牌验证组件为请求设置此 Principal，所以命中该接口的匿名请求返回 401。后续由正式认证组件验证凭据，将登录身份映射为 `platform_user.id` 并在服务端设置 Principal。具体认证方式仍待确认。 [真实 MySQL Web 测试](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerIntegrationTest.java)
+
+## 数据库设计
+
+以下 ER 图对应 [V1 租户迁移](../src/main/resources/db/migration/V1__create_tenant.sql) 和 [V2 用户与成员迁移](../src/main/resources/db/migration/V2__create_platform_user_and_tenant_member.sql) 的三张业务表。图中三张表的 `id` 均为自增主键，全部列均为 `NOT NULL`。
+
+```mermaid
+erDiagram
+    tenant ||..o{ tenant_member : "tenant_id 外键，ON DELETE RESTRICT"
+    platform_user ||..o{ tenant_member : "user_id 外键，ON DELETE RESTRICT"
+
+    tenant {
+        BIGINT id PK
+        VARCHAR(64) code UK
+        VARCHAR(128) display_name
+    }
+    platform_user {
+        BIGINT id PK
+        VARCHAR(64) username UK
+    }
+    tenant_member {
+        BIGINT id PK
+        BIGINT tenant_id FK "联合唯一键第 1 列"
+        BIGINT user_id FK "联合唯一键第 2 列"
+        VARCHAR(16) role "ADMIN 或 MEMBER"
+    }
+```
+
+- `tenant.code` 和 `platform_user.username` 分别全局唯一。用户创建入口去除用户名首尾空白并按 `Locale.ROOT` 转小写，数据库的 `utf8mb4_0900_as_ci` 使用户名唯一约束忽略大小写、区分重音。 [用户创建入口](../src/main/java/com/cloudopshub/identity/service/PlatformUserService.java)
+- `tenant_member` 的 `UNIQUE (tenant_id, user_id)` 约束的是字段组合。一个用户可加入多个租户，每个租户内只有一条成员记录和一个角色。成员表另有 `user_id` 索引。
+- `tenant_id` 引用 `tenant.id`，`user_id` 引用 `platform_user.id`。两个外键均为 `ON DELETE RESTRICT`，已有成员引用时禁止删除父记录。`role` 使用 `utf8mb4_0900_bin` 并受 `CHECK (role IN ('ADMIN', 'MEMBER'))` 约束。 [成员数据层测试](../src/test/java/com/cloudopshub/tenant/TenantMemberIntegrationTest.java)
+
+## 角色查询接口
+
+`GET /api/v1/tenants/{tenantId}/members/me` 查询调用方在目标租户中的角色，无请求体。`tenantId` 只接受 ASCII 十进制数字，数值范围为 `1` 到 `9223372036854775807`（含端点）。身份校验先于参数解析，因此匿名请求即便路径为 `/abc/members/me` 仍返回 401。只有可信身份和有效租户 ID 都通过校验才会查询成员。
+
+下列四种响应均为 JSON，并设置 `Cache-Control: no-store`。成功体中的 `tenantId` 是 JSON 数值，`role` 是字符串。错误体使用稳定的 `code` 和面向调用方的 `message`，客户端按 `code` 分支。
+
+| 状态 | 触发场景 | 最小示例 |
+| --- | --- | --- |
+| 200 | 小林在测试中以受控身份请求甲公司 `/api/v1/tenants/101/members/me` | `{"tenantId":101,"role":"ADMIN"}` |
+| 400 | 可信身份请求 `/api/v1/tenants/abc/members/me`，或使用零、负数、溢出的 ID | `{"code":"INVALID_TENANT_ID","message":"租户 ID 必须是有效的正整数"}` |
+| 401 | 匿名请求，或 Servlet Principal 类型不受信任 | `{"code":"AUTHENTICATION_REQUIRED","message":"需要已认证的调用方身份"}` |
+| 403 | 可信身份查询未加入的租户，或请求不存在的租户。两者返回同一错误 | `{"code":"TENANT_MEMBERSHIP_REQUIRED","message":"无权访问目标租户"}` |
+
+同一受控身份请求乙公司 `/api/v1/tenants/102/members/me` 时，最小成功体为 `{"tenantId":102,"role":"MEMBER"}`。示例中的 ID 用于说明契约，真实 MySQL 测试使用数据库分配的 ID。 [接口实现](../src/main/java/com/cloudopshub/tenant/controller/TenantMemberController.java) · [状态和 JSON 断言](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerTest.java)
 
 ## 目标架构
 
