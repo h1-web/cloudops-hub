@@ -3,15 +3,16 @@ package com.cloudopshub.tenant.controller;
 import java.util.regex.Pattern;
 
 import com.cloudopshub.identity.security.PlatformUserPrincipal;
+import com.cloudopshub.identity.security.PlatformUserDetails;
 import com.cloudopshub.tenant.dto.ApiErrorResponse;
 import com.cloudopshub.tenant.dto.MyTenantRoleResponse;
 import com.cloudopshub.tenant.entity.TenantRole;
 import com.cloudopshub.tenant.service.TenantMemberService;
 import com.cloudopshub.tenant.service.TenantMembershipRequiredException;
-import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -29,8 +30,11 @@ public class TenantMemberController {
 	}
 
 	@GetMapping("/api/v1/tenants/{tenantId}/members/me")
-	public ResponseEntity<?> getMyRole(@PathVariable("tenantId") String tenantId, HttpServletRequest request) {
-		if (!(request.getUserPrincipal() instanceof PlatformUserPrincipal caller)) {
+	public ResponseEntity<?> getMyRole(@PathVariable("tenantId") String tenantId, Authentication authentication) {
+		PlatformUserPrincipal caller = PlatformUserDetails.authenticatedUser(authentication)
+				.map(user -> new PlatformUserPrincipal(user.userId()))
+				.orElse(null);
+		if (caller == null) {
 			return error(HttpStatus.UNAUTHORIZED, "AUTHENTICATION_REQUIRED", "需要已认证的调用方身份");
 		}
 

@@ -1,6 +1,7 @@
 package com.cloudopshub;
 
 import com.cloudopshub.identity.mapper.PlatformUserMapper;
+import com.cloudopshub.identity.mapper.PlatformUserCredentialMapper;
 import com.cloudopshub.tenant.mapper.TenantMemberMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -14,6 +15,9 @@ class CloudopsHubApplicationTests {
 
 	@MockitoBean
 	private PlatformUserMapper platformUserMapper;
+
+	@MockitoBean
+	private PlatformUserCredentialMapper platformUserCredentialMapper;
 
 	@MockitoBean
 	private TenantMemberMapper tenantMemberMapper;

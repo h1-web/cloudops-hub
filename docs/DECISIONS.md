@@ -8,12 +8,12 @@
 | JDK 17、Spring Boot 4.0.10、Maven Wrapper | 已采纳。已写入 POM 和构建入口。 | 固定项目编译基线，沿用现有 Spring MVC、校验和依赖管理。通过 Wrapper 统一构建入口。新增组件时核实与该基线的兼容性。 |
 | MySQL 8 | 已采纳。已在 MySQL 8.0.42 隔离测试库验证连接。 | 关系模型适合表达租户、成员和资源归属，利用事务、索引和唯一约束保障业务写入与查询。 |
 | MyBatis-Plus | 已接入，租户 Mapper 读写已验证。 | 复用常见 Mapper、CRUD 和分页能力，同时保留对复杂 SQL 的控制。接入前核实官方 Spring Boot 4 Starter 与当前版本的兼容性。租户范围仍需在数据访问与测试中落实。 |
-| Flyway | 已接入，V1 首次迁移和再次启动均已验证。 | 把表结构演进记录为可审查、可复现的版本化 SQL。先在隔离 MySQL 验证迁移及再次启动，修正已在共享环境执行的迁移时追加新版本。 |
+| Flyway | 已接入。隔离 MySQL 已验收 V1、V2，以及 Day 7 从 V2 升至 V3。 [迁移验收](PROGRESS.md#day-7--后端会话认证) | 把表结构演进记录为可审查、可复现的版本化 SQL。先在隔离 MySQL 验证迁移及再次启动，修正已在共享环境执行的迁移时追加新版本。 |
 | 用户身份与租户内角色（2026-12-07） | 已采纳并通过 MySQL 数据层验收。 | 平台用户可加入多个租户。每个 `(tenant_id, user_id)` 对应一个 `ADMIN` 或 `MEMBER` 角色；按这两个字段共同查询，使同一用户在不同企业可以具有不同角色。 |
-| Spring Security 服务端会话 | Day 6 已确认，Day 7 实现。会话空闲超时为 30 分钟，登录成功更新会话 ID，登出使会话失效并清除 Cookie。 | 第一版是单体内的同源浏览器工作台，服务端会话便于在刷新时恢复身份，并由服务端在登出后立即撤销访问。JWT 留待独立 API 客户端或跨服务认证需求明确后评估。 |
-| 隔离演示账号与 Argon2id 凭据 | Day 6 已确认，Day 7 新增 Flyway V3 创建 `platform_user_credential`。`user_id` 为主键并引用 `platform_user.id`，`password_hash` 保存带随机盐和参数的 Argon2id 哈希。 | 通过本地初始化建立隔离演示账号，密码由负责人在本机隐藏输入。既有用户和成员关系沿用原 ID，尚未建立凭据的用户按凭据无效处理。V3 只定义表结构。 |
-| 会话 Cookie 与 CSRF | Day 6 已确认，Day 7 实现。浏览器通过同源 Cookie 关联会话，登录、登出及后续写操作校验 CSRF Token。 | 开发时通过 Vite 代理相对路径 `/api`，只使用回环 HTTP。演示采用同源 HTTPS 和 `Secure` Cookie，具体域名到部署阶段决定。 |
-| 已认证身份与平台用户 ID 映射 | Day 6 已确认，Day 7 实现。Spring Security 验证凭据后，从可信认证对象中的用户详情读取 `platform_user.id`，映射为 `PlatformUserPrincipal`。 | 平台身份与租户内角色分别处理。现有成员查询继续同时约束目标 `tenant_id` 和可信 `user_id`，请求头或查询参数中的用户 ID 不参与身份认定。 [登录接口草案](PROJECT_CONTEXT.md#登录接口草案) |
+| Spring Security 服务端会话 | Day 6 确认，Day 7 已实现并通过浏览器验收。空闲超时为 30 分钟，登录成功更新会话 ID，登出使会话失效并清除 Cookie。 [手工验收记录](PROGRESS.md#day-7-前端会话联调) | 第一版是单体内的同源浏览器工作台，服务端会话便于在刷新时恢复身份，并由服务端在登出后立即撤销访问。JWT 留待独立 API 客户端或跨服务认证需求明确后评估。 |
+| 隔离演示账号与 Argon2id 凭据 | Day 7 已应用 V3，`platform_user_credential.user_id` 为主键并引用 `platform_user.id`，`password_hash` 保存带随机盐和参数的 Argon2id 哈希。项目负责人已创建隔离演示账号 `cloudops-demo`。 [V3 SQL](../src/main/resources/db/migration/V3__create_platform_user_credential.sql) | 初始化密码由负责人在本机隐藏输入。既有用户和成员关系沿用原 ID，尚无凭据的用户按凭据无效处理。V3 只定义表结构。 |
+| 会话 Cookie 与 CSRF | Day 7 已实现。浏览器通过同源 Cookie 关联会话，登录和退出前获取 CSRF Token，后端校验写请求。 [登录接口契约](PROJECT_CONTEXT.md#登录接口契约) | 本机通过 Vite 代理相对路径 `/api` 并使用回环 HTTP。应用默认使用 `Secure` Cookie，HTTPS 演示域名到部署阶段决定。 |
+| 已认证身份与平台用户 ID 映射 | Day 7 已实现并通过真实 MySQL Web 验收。Spring Security 验证凭据后，从可信认证对象的用户详情读取 `platform_user.id`，映射为 `PlatformUserPrincipal`。 [角色查询接口](PROJECT_CONTEXT.md#角色查询接口) | 平台身份与租户角色分别处理。成员查询同时约束目标 `tenant_id` 和可信 `user_id`。Day 8 接入真实企业列表与角色切换。 |
 | Redis | 后续评估接入，具体用途和时机待定。 | 优先验证 MySQL 上的正确性。有明确缓存需求后，再确定键的租户隔离、失效策略和故障时的行为。 |
 | Codex 模式 B | 已采纳，适用于项目的全部技术协作。 | 在同一个工作入口完成讨论、实现、测试和项目管理。项目上下文、验收记录与技术取舍保存在仓库，供新聊天接续。 |
 

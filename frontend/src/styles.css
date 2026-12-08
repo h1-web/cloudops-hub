@@ -39,11 +39,14 @@ h1 { font-size: clamp(34px, 3.6vw, 48px); font-weight: 750; letter-spacing: -0.0
 .login-content fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .login-content label, .context-content label, .context-label { display: block; font-size: 13px; font-weight: 650; }
 .input-wrap { display: flex; gap: 11px; align-items: center; margin: 7px 0 17px; padding-inline: 13px; color: #62788a; background: #f7f9fb; border: 1px solid var(--line); border-radius: 9px; }
+.input-wrap:focus-within { border-color: var(--teal); box-shadow: 0 0 0 2px #08746733; }
 .input-wrap input { width: 100%; min-width: 0; height: 45px; border: 0; outline: 0; padding: 0; background: transparent; font-size: 14px; }
 .input-wrap input::placeholder { color: #657889; opacity: 1; }
 .input-wrap input:disabled { cursor: not-allowed; }
-.login-submit { width: 100%; min-height: 46px; margin-top: 3px; border: 0; border-radius: 9px; background: #536c77; color: #fff; font-weight: 700; cursor: not-allowed; }
-.login-note { display: flex; align-items: center; gap: 7px; margin-top: 11px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.login-submit { width: 100%; min-height: 46px; margin-top: 3px; border: 0; border-radius: 9px; background: var(--teal); color: #fff; font-weight: 700; cursor: pointer; }
+.login-submit:hover:not(:disabled) { background: #03584d; }
+.login-submit:disabled, .session-button:disabled { cursor: wait; opacity: 0.7; }
+.request-error { display: flex; align-items: center; gap: 7px; margin-top: 11px; color: #9e2825; font-size: 13px; line-height: 1.6; }
 .preview-link, .back-link { display: inline-flex; align-items: center; gap: 8px; border-radius: 7px; color: var(--teal); font-size: 14px; font-weight: 700; text-decoration: none; }
 .preview-link { margin-top: 24px; padding-block: 5px; }
 .preview-link:hover, .back-link:hover { color: #03584d; text-decoration: underline; text-underline-offset: 4px; }
@@ -72,6 +75,16 @@ h1 { font-size: clamp(34px, 3.6vw, 48px); font-weight: 750; letter-spacing: -0.0
 .workspace { max-width: 1016px; margin-inline: auto; }
 .back-link { padding: 8px 0 8px 8px; white-space: nowrap; }
 .workspace-heading { margin-bottom: 26px; }
+.signed-in-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
+.signed-in-username { color: var(--ink); overflow-wrap: anywhere; }
+.session-button, .session-link { display: inline-flex; align-items: center; gap: 8px; border-radius: 8px; color: var(--teal); font-size: 14px; font-weight: 700; }
+.session-button { min-height: 40px; padding: 8px 12px; border: 1px solid #b5d4cc; background: #fff; cursor: pointer; }
+.session-button:hover:not(:disabled) { background: #e4f5f0; }
+.session-link { padding-block: 6px; text-underline-offset: 3px; }
+.session-status { max-width: 580px; padding: clamp(26px, 5vw, 58px); margin: auto; background: #fff; border: 1px solid var(--line); border-radius: 16px; }
+.session-status h1 { font-size: clamp(24px, 3vw, 34px); }
+.session-status .session-button { margin: 20px 16px 0 0; }
+.logout-error { margin: 0 0 15px; }
 .context-panel { display: grid; grid-template-columns: 1fr 1fr; gap: 0; margin-bottom: 22px; background: #fff; border: 1px solid var(--line); border-radius: 14px; }
 .context-item { display: flex; align-items: center; gap: 15px; padding: 21px 24px; min-width: 0; }
 .context-item + .context-item { border-left: 1px solid var(--line); }

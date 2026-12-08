@@ -59,7 +59,7 @@
 - `./mvnw.cmd --batch-mode --no-transfer-progress '-Dcloudops.mysql.integration=false' test` 成功。新增 MockMvc 用例 13 个通过，整套测试 14 个通过、0 个失败、0 个错误、10 个跳过。真实 MySQL 测试按开关跳过。
 - 2026-12-07 23:19，开启 `-Dcloudops.mysql.integration=true` 的全量验收通过。该次 Surefire 报告合计 29 个通过、0 个失败、0 个错误、0 个跳过。其中上下文冒烟 1 个、MockMvc Web 层 13 个、真实 MySQL Web 集成 1 个、Day 2–3 数据层回归 14 个。Flyway 校验了两条迁移，确认 `cloudops_hub_test` 已处于 V2，无待执行迁移。
 - 真实 MySQL Web 集成通过 MockMvc 在测试请求中注入受控 `PlatformUserPrincipal`，经过真实 Controller、Service 和 Mapper 查询。小林在甲公司和乙公司均得到 200，`tenantId` 与各自租户一致，角色分别为 `ADMIN` 和 `MEMBER`。查询未加入的丙公司返回 `403 TENANT_MEMBERSHIP_REQUIRED`，匿名请求和仅携带伪造 `X-User-Id` 的请求均返回 401。Web 层测试同时确认伪造的请求头或 `userId` 参数无法覆盖已认证调用方，未加入和租户不存在时返回相同的 403。
-- 真实用户登录待接入。接入正式认证后，再使用真实登录身份验证接口的 200 和 403。
+- Day 4 使用受控身份验收，真实登录及基于已认证身份的 200 和 403 已在 Day 7 补验。 [Day 7 后端会话认证](#day-7--后端会话认证)
 
 ## 第一周交付验收
 
@@ -78,7 +78,7 @@ Day 5 核对了 `target/surefire-reports/` 中 2026-12-07 23:19 的五份 `TEST-
 
 1. `platform_user` 保存全局唯一的平台用户身份。`tenant_member` 对每个租户与用户组合只保存一条成员关系，记录该用户在该租户的 `ADMIN` 或 `MEMBER` 角色。
 2. 服务端从受信任的 `PlatformUserPrincipal` 取得调用方 ID，用它和目标 `tenantId` 一起查成员关系。客户端自报的 `userId` 不参与身份认定。
-3. Day 4 成功用例通过 MockMvc 在请求中注入 Principal。29 项历史测试验证了既定范围，真实凭据验证与登录态仍待接入。
+3. Day 4 成功用例通过 MockMvc 在请求中注入 Principal。29 项历史测试覆盖当时的功能范围，当时尚未接入真实凭据验证与登录态。
 
 Day 5 确定下一轮先确认登录方式和账号来源。该项已在 Day 6 确认，可信身份映射及真实登录下的租户授权验收留到 Day 7。成员管理流程以及订单、计费和 AI 助手的范围仍待项目负责人确认。 [阶段入口](ROADMAP.md#阶段与下一轮入口)
 
@@ -89,7 +89,7 @@ Day 5 确定下一轮先确认登录方式和账号来源。该项已在 Day 6 �
 - 在 `frontend/` 运行 `pnpm install --frozen-lockfile` 安装依赖，`pnpm dev` 启动开发服务器，打开 `http://127.0.0.1:5173/`。`pnpm build` 执行 TypeScript 检查并将构建结果输出到 `frontend/dist/`。
 - [Vite 开发配置](../frontend/vite.config.ts) 将相对路径 `/api` 转发到 `http://127.0.0.1:8080`，保留原请求路径，供 Day 7 接入同源会话登录。Day 7 计划实现 Spring Security、30 分钟空闲超时、CSRF 和 V3 独立凭据表。Day 8 接入所属企业列表。
 - `pnpm build` 通过。已在本机浏览器核对登录布局、打开预览、切换企业、角色更新、资源空状态和返回登录。
-- 预览中的企业、角色和资源空状态均来自前端示例数据。预览切换不创建会话，登录页也不提交或保存凭据。已确认独立演示账号、Argon2id 凭据表和可信平台用户 ID 映射，见 [决策记录](DECISIONS.md) 和 [Day 7 登录接口草案](PROJECT_CONTEXT.md#登录接口草案)。
+- Day 6 的预览使用示例企业、角色和资源空状态。预览切换不创建会话，Day 6 的登录页输入控件处于禁用状态。已确认独立演示账号、Argon2id 凭据表和可信平台用户 ID 映射，见 [决策记录](DECISIONS.md) 和 [Day 7 登录接口契约](PROJECT_CONTEXT.md#登录接口契约)。
 
 ### IDEA PowerShell 找不到 pnpm
 
@@ -108,6 +108,69 @@ pnpm --version
 ```
 
 版本命令只检查工具。若 Vite 已运行，可直接打开 `http://127.0.0.1:5173/`。若服务已停止，从项目根目录执行 `cd frontend`，再运行 `pnpm install --frozen-lockfile` 和 `pnpm dev`，然后在浏览器中打开终端显示的 `Local` 地址。PATH 只对当前终端有效，新开终端时需要重新配置。
+
+## Day 7 · 后端会话认证
+
+- 已接入 Spring Boot 管理的 Spring Security 和 Argon2id 密码校验。V3 新增 `platform_user_credential`，通过 `user_id` 引用现有平台用户。V3 只创建表，已有用户数据和 V1/V2 沿用。
+- 已实现获取 CSRF Token、表单登录、登录状态检查和退出。登录更新会话 ID，空闲超时为 30 分钟，退出使会话失效。会话里的认证对象已擦除密码和哈希。`/members/me` 使用可信认证对象中的平台用户 ID，仍按用户和租户双条件查询。
+- 执行 `./mvnw.cmd --batch-mode --no-transfer-progress '-Dcloudops.mysql.integration=false' '-Dcloudops.demo.init=false' test`，18 项通过、0 失败、0 错误、13 项按开关跳过。
+- 2026-12-08 09:03 的 Surefire 报告确认 `cloudops.mysql.integration=true`。Flyway 将 `cloudops_hub_test` 从 V2 升到 V3，随后报告当前版本为 3 且无待执行迁移。35 项中 34 项通过、0 失败、0 错误，唯一跳过的是演示账号初始化。真实 MySQL 测试验证了无凭据用户无法登录，以及同一次密码登录后的甲 `ADMIN`、乙 `MEMBER`、丙 403。
+
+### 本机 MySQL 回归与演示账号初始化
+
+首次应用 V3 前，用测试账号执行 `SHOW GRANTS;`，确认在 `cloudops_hub_test` 上具有 `REFERENCES`，以便创建指向 `platform_user` 的外键。以下脚本在项目根目录运行。默认开启真实 MySQL 回归，演示账号初始化只有将 `$initializeDemo` 设为 `$true` 才会执行。
+
+```powershell
+$initializeDemo = $false
+try {
+    $env:CLOUDOPS_MYSQL_IT_URL = 'jdbc:mysql://127.0.0.1:3306/cloudops_hub_test'
+    $env:CLOUDOPS_MYSQL_IT_USERNAME = 'cloudops_hub_test_app'
+    $env:CLOUDOPS_MYSQL_IT_PASSWORD = [System.Net.NetworkCredential]::new(
+        '', (Read-Host '请输入 MySQL 测试账号密码' -AsSecureString)
+    ).Password
+
+    if ($initializeDemo) {
+        $env:CLOUDOPS_DEMO_PASSWORD = [System.Net.NetworkCredential]::new(
+            '', (Read-Host '请设置 cloudops-demo 的演示密码' -AsSecureString)
+        ).Password
+        .\mvnw.cmd --batch-mode --no-transfer-progress '-Dcloudops.mysql.integration=true' '-Dcloudops.demo.init=true' '-Dtest=LocalDemoAccountInitializationTest' test
+    } else {
+        .\mvnw.cmd --batch-mode --no-transfer-progress '-Dcloudops.mysql.integration=true' '-Dcloudops.demo.init=false' test
+    }
+    if ($LASTEXITCODE -ne 0) { throw ('Maven 退出码 {0}' -f $LASTEXITCODE) }
+} finally {
+    Remove-Item -LiteralPath 'Env:CLOUDOPS_MYSQL_IT_URL','Env:CLOUDOPS_MYSQL_IT_USERNAME','Env:CLOUDOPS_MYSQL_IT_PASSWORD','Env:CLOUDOPS_DEMO_PASSWORD' -ErrorAction SilentlyContinue
+}
+```
+
+演示入口仅接受上面的回环测试库地址和专用数据库账号。它在一个事务中创建 `cloudops-demo`、哈希凭据及演示甲、乙、丙公司，在甲、乙分别设置 `ADMIN` 和 `MEMBER`。同名账号或演示租户冲突时回滚本次写入，已有记录保留。项目负责人已在隔离环境手动创建 `cloudops-demo`，该操作独立于上述 Surefire 回归。
+
+### Day 7 前端会话联调
+
+- React 登录通过 Vite `/api` 代理先获取 CSRF Token，再提交 URL 编码的表单。凭据错误留在登录页并显示提示，连接异常提供重试。刷新调用 `/api/v1/auth/me`，退出重新获取 CSRF Token 并返回登录页。
+- 已登录工作台显示后端返回的用户名。企业切换和角色示例仍在明确标注的「工作台预览」中。真实企业列表和按企业显示真实角色留到 Day 8。
+- `pnpm build` 通过。2026-12-08，项目负责人使用隔离演示账号 `cloudops-demo` 完成本机浏览器手工验收。错误密码留在登录页并显示提示，正确密码进入工作台，刷新后保持登录，退出后再刷新仍处于未登录状态。此结果为手工验收，V3 迁移和 34 项回归通过仍以 Surefire 报告为依据。
+
+#### 浏览器验收步骤
+
+1. 在上面的 PowerShell 脚本中将 `$initializeDemo` 设为 `$true`，为 `cloudops-demo` 初始化一次凭据。若已初始化，直接使用原有账号。
+2. 在项目根目录的一个 IDEA PowerShell 窗口启动后端。使用 `local` profile，以便回环 HTTP 正常携带会话 Cookie。
+
+   ```powershell
+   try {
+       $env:SPRING_DATASOURCE_URL = 'jdbc:mysql://127.0.0.1:3306/cloudops_hub_test'
+       $env:SPRING_DATASOURCE_USERNAME = 'cloudops_hub_test_app'
+       $env:SPRING_DATASOURCE_PASSWORD = [System.Net.NetworkCredential]::new(
+           '', (Read-Host '请输入 MySQL 测试账号密码' -AsSecureString)
+       ).Password
+       .\mvnw.cmd '-Dspring-boot.run.profiles=local' spring-boot:run
+   } finally {
+       Remove-Item -LiteralPath 'Env:SPRING_DATASOURCE_URL','Env:SPRING_DATASOURCE_USERNAME','Env:SPRING_DATASOURCE_PASSWORD' -ErrorAction SilentlyContinue
+   }
+   ```
+
+3. 确认前端开发服务器正在监听 `127.0.0.1:5173`。如未启动，在另一个 IDEA Terminal 执行 `cd frontend` 和 `pnpm dev`。浏览器从 `http://127.0.0.1:5173/` 进入，Vite 将相对路径 `/api` 转发到后端 `127.0.0.1:8080`。
+4. 先用错误密码，确认留在登录页且显示凭据错误；再用正确密码，确认工作台显示 `cloudops-demo`。刷新页面应保持登录，点击「退出登录」应回到登录页，再刷新仍应处于未登录状态。
 
 ## 后续更新
 

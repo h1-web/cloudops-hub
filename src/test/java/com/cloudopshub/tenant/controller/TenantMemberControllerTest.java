@@ -1,6 +1,8 @@
 package com.cloudopshub.tenant.controller;
 
-import com.cloudopshub.identity.security.PlatformUserPrincipal;
+import com.cloudopshub.identity.security.ApiSecurityConfiguration;
+import com.cloudopshub.identity.security.PasswordHashConfiguration;
+import com.cloudopshub.identity.security.PlatformUserDetails;
 import com.cloudopshub.tenant.entity.TenantMember;
 import com.cloudopshub.tenant.entity.TenantRole;
 import com.cloudopshub.tenant.mapper.TenantMemberMapper;
@@ -14,6 +16,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
@@ -23,23 +26,27 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(TenantMemberController.class)
-@Import(TenantMemberService.class)
+@Import({TenantMemberService.class, ApiSecurityConfiguration.class, PasswordHashConfiguration.class})
 class TenantMemberControllerTest {
 
 	private static final String ENDPOINT = "/api/v1/tenants/{tenantId}/members/me";
 	private static final long XIAOLIN_ID = 1001L;
-	private static final PlatformUserPrincipal XIAOLIN = new PlatformUserPrincipal(XIAOLIN_ID);
+	private static final PlatformUserDetails XIAOLIN = new PlatformUserDetails(XIAOLIN_ID, "xiaolin", "test-only");
 
 	private final MockMvc mockMvc;
 
 	@MockitoBean
 	private TenantMemberMapper tenantMemberMapper;
+
+	@MockitoBean
+	private UserDetailsService userDetailsService;
 
 	@Autowired
 	TenantMemberControllerTest(MockMvc mockMvc) {
@@ -55,7 +62,7 @@ class TenantMemberControllerTest {
 		member.setRole(role);
 		when(tenantMemberMapper.selectByTenantAndUser(tenantId, XIAOLIN_ID)).thenReturn(member);
 
-		mockMvc.perform(get(ENDPOINT, tenantId).principal(XIAOLIN))
+		mockMvc.perform(get(ENDPOINT, tenantId).with(user(XIAOLIN)))
 				.andExpect(status().isOk())
 				.andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
 				.andExpect(content().json("""
@@ -68,7 +75,7 @@ class TenantMemberControllerTest {
 	@ParameterizedTest(name = "{1}")
 	@CsvSource({"103, tenant without membership", "999, nonexistent tenant"})
 	void deniesBothMissingMembershipAndNonexistentTenant(long tenantId, String scenario) throws Exception {
-		expectMembershipRequired(mockMvc.perform(get(ENDPOINT, tenantId).principal(XIAOLIN)));
+		expectMembershipRequired(mockMvc.perform(get(ENDPOINT, tenantId).with(user(XIAOLIN))));
 		verify(tenantMemberMapper).selectByTenantAndUser(tenantId, XIAOLIN_ID);
 		verifyNoMoreInteractions(tenantMemberMapper);
 	}
@@ -76,7 +83,7 @@ class TenantMemberControllerTest {
 	@ParameterizedTest
 	@ValueSource(strings = {"abc", "0", "-1", "9223372036854775808"})
 	void rejectsInvalidTenantIdForAuthenticatedCaller(String tenantId) throws Exception {
-		expectError(mockMvc.perform(get(ENDPOINT, tenantId).principal(XIAOLIN)), HttpStatus.BAD_REQUEST,
+		expectError(mockMvc.perform(get(ENDPOINT, tenantId).with(user(XIAOLIN))), HttpStatus.BAD_REQUEST,
 				"INVALID_TENANT_ID", "租户 ID 必须是有效的正整数");
 		verifyNoInteractions(tenantMemberMapper);
 	}
@@ -90,7 +97,7 @@ class TenantMemberControllerTest {
 
 	@Test
 	void rejectsAnUnrecognizedPrincipalWithTheSameName() throws Exception {
-		expectAuthenticationRequired(mockMvc.perform(get(ENDPOINT, 101).principal(XIAOLIN::getName)));
+		expectAuthenticationRequired(mockMvc.perform(get(ENDPOINT, 101).with(user(XIAOLIN.getUsername()))));
 		verifyNoInteractions(tenantMemberMapper);
 	}
 
@@ -104,7 +111,7 @@ class TenantMemberControllerTest {
 
 	@Test
 	void authenticatedRequestCannotOverrideItsPrincipalThroughAHeaderOrParameter() throws Exception {
-		expectMembershipRequired(mockMvc.perform(get(ENDPOINT, 103).principal(XIAOLIN)
+		expectMembershipRequired(mockMvc.perform(get(ENDPOINT, 103).with(user(XIAOLIN))
 				.header("X-User-Id", 2002L)
 				.param("userId", "3003")));
 		verify(tenantMemberMapper).selectByTenantAndUser(103L, XIAOLIN_ID);

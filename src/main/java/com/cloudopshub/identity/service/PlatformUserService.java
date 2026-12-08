@@ -19,10 +19,7 @@ public class PlatformUserService {
 	}
 
 	public PlatformUser createUser(String username) {
-		if (username == null) {
-			throw new IllegalArgumentException("Username must not be blank");
-		}
-		String normalizedUsername = EDGE_WHITESPACE.matcher(username).replaceAll("").toLowerCase(Locale.ROOT);
+		String normalizedUsername = normalizeUsername(username);
 		if (normalizedUsername.isEmpty()) {
 			throw new IllegalArgumentException("Username must not be blank");
 		}
@@ -31,5 +28,12 @@ public class PlatformUserService {
 		user.setUsername(normalizedUsername);
 		platformUserMapper.insert(user);
 		return user;
+	}
+
+	static String normalizeUsername(String username) {
+		if (username == null) {
+			return "";
+		}
+		return EDGE_WHITESPACE.matcher(username).replaceAll("").toLowerCase(Locale.ROOT);
 	}
 }

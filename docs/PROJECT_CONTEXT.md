@@ -10,11 +10,11 @@ CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理后端�
 
 | 产品范围 | 核心场景与验收条件 |
 | --- | --- |
-| 当前已实现 | 建立平台用户、企业租户和成员关系。用户名全局唯一，同一用户在同一租户最多一条成员记录，即使并发加入也只能成功一次。调用方可查询自己的租户角色。甲、乙公司各自返回对应角色，未加入的租户返回 403，缺少可信身份返回 401，可信身份下非法租户 ID 返回 400。数据层和 Web 用例已有历史验收记录。 |
-| 路线图已规划 | 先完成真实登录、可信身份映射和企业成员管理。后续逐步交付云账号接入、资源清单、同步与审计。按路线图验证租户隔离、凭据保护、同步幂等以及关键操作可追溯。 |
+| 当前已实现 | 建立平台用户、企业租户和成员关系。用户名全局唯一，同一用户在同一租户最多一条成员记录。浏览器支持真实账号登录、刷新恢复会话和退出。已认证调用方可查询自己在目标租户的角色。未加入的租户返回 403，缺少可信身份返回 401，可信身份下非法租户 ID 返回 400。 |
+| 路线图已规划 | Day 8 接入真实企业列表，并在切换企业后展示目标租户角色。后续交付企业成员管理、云账号接入、资源清单、同步与审计。按路线图验证租户隔离、凭据保护、同步幂等以及关键操作可追溯。 |
 | 尚未确定 | 成员邀请和角色管理的具体流程、首个云厂商与首批资源类型均待确认。订单、计费、AI 助手是否纳入产品以及优先级也待确认。 |
 
-第一周的验收范围是现有成员模型、受控身份下的角色查询，以及需求、架构、数据模型和接口文档。真实用户登录与正式授权链路的验收进入下一轮。 [路线图](ROADMAP.md) · [第一周验收记录](PROGRESS.md#第一周交付验收)
+第一周验收覆盖成员模型、受控身份下的角色查询及设计文档。Day 7 使用隔离演示账号通过真实浏览器验收，并在 MySQL 测试库验证了已认证身份的租户查询。 [路线图](ROADMAP.md) · [第一周验收](PROGRESS.md#第一周交付验收) · [Day 7 浏览器验收](PROGRESS.md#day-7-前端会话联调)
 
 ## 技术与实现基线
 
@@ -22,8 +22,8 @@ CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理后端�
 | --- | --- |
 | 应用与构建 | [pom.xml](../pom.xml) 声明 Java 17、Spring Boot 4.0.10 和单 Maven 模块。Windows 构建入口为 [mvnw.cmd](../mvnw.cmd)。 |
 | Web | 已声明 Spring MVC、Jakarta Bean Validation 对应的 Spring Boot Starter 和 Actuator。主入口是 [CloudopsHubApplication.java](../src/main/java/com/cloudopshub/CloudopsHubApplication.java)。 |
-| 持久化 | 已声明运行时 MySQL Connector/J。[应用配置](../src/main/resources/application.properties) 当前只设应用名。MySQL 8 测试库已完成 Flyway V1、V2 迁移及租户、平台用户和成员关系的数据层验收。 |
-| 安全与缓存 | 已确认 Spring Security 服务端会话和隔离演示账号，Day 7 实现。Redis 留待后续评估。 [决策记录](DECISIONS.md) |
+| 持久化 | 使用 MySQL Connector/J、MyBatis-Plus 和 Flyway。MySQL 8 测试库已验证 V1–V3，V3 新增平台用户凭据表。 |
+| 安全与缓存 | 已实现 Spring Security 服务端会话、CSRF 和 Argon2id 凭据校验，隔离演示账号已通过本机浏览器验收。Redis 留待后续评估。 [决策记录](DECISIONS.md) |
 | 测试 | 有 [Spring 上下文冒烟测试](../src/test/java/com/cloudopshub/CloudopsHubApplicationTests.java)、[Web 层测试](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerTest.java)，以及通过 `mysql-it` 和显式开关启用的 [Web 到 MySQL 集成测试](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerIntegrationTest.java) 与数据层回归。 |
 
 ## 当前架构
@@ -32,11 +32,11 @@ CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理后端�
 
 以小林的用户 ID 为 `1001`、甲公司为 `101`、乙公司为 `102` 为例。
 
-1. 测试通过 MockMvc 在请求上注入 `PlatformUserPrincipal(1001)`。Controller 从 Servlet 请求读该 Principal，再校验 URL 中的租户 ID。`X-User-Id` 和 `userId` 参数既不能建立身份，也不能覆盖已注入的身份。 [身份类型](../src/main/java/com/cloudopshub/identity/security/PlatformUserPrincipal.java) · [Controller](../src/main/java/com/cloudopshub/tenant/controller/TenantMemberController.java)
+1. Spring Security 验证密码后建立服务端会话。Controller 从已认证的 `PlatformUserDetails` 读取平台用户 ID，映射为 `PlatformUserPrincipal(1001)`，再校验 URL 中的租户 ID。`X-User-Id`、`userId` 和客户端提供的角色不参与身份或权限认定。 [身份类型](../src/main/java/com/cloudopshub/identity/security/PlatformUserDetails.java) · [Controller](../src/main/java/com/cloudopshub/tenant/controller/TenantMemberController.java)
 2. `TenantMemberService.requireMemberRole` 通过 `findMember` 查询成员。Mapper 同时绑定 `tenant_id` 和 `user_id`，查询条件分别为 `(101, 1001)` 和 `(102, 1001)`。MySQL 返回两条不同的成员记录，角色分别为 `ADMIN` 和 `MEMBER`。 [Service](../src/main/java/com/cloudopshub/tenant/service/TenantMemberService.java) · [Mapper](../src/main/java/com/cloudopshub/tenant/mapper/TenantMemberMapper.java)
 3. Controller 将目标租户 ID 和角色转换成 DTO。查不到成员记录时，Service 抛出成员权限异常，Controller 返回 403。 [成功 DTO](../src/main/java/com/cloudopshub/tenant/dto/MyTenantRoleResponse.java) · [错误 DTO](../src/main/java/com/cloudopshub/tenant/dto/ApiErrorResponse.java)
 
-当前受控身份只在测试请求中构造。普通运行时尚无登录或令牌验证组件为请求设置此 Principal，所以命中该接口的匿名请求返回 401。Day 7 由 Spring Security 验证凭据并建立服务端会话，再从已认证的用户详情读取 `platform_user.id`，映射为可信的 `PlatformUserPrincipal`。租户角色仍按目标租户和平台用户双条件查询。 [真实 MySQL Web 测试](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerIntegrationTest.java)
+Web 层回归通过 MockMvc 注入受控认证对象。Day 7 的真实 MySQL Web 测试提交实际密码，在同一个会话中核对甲、乙、丙的授权结果。 [Web 层回归](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerTest.java) · [真实 MySQL Web 测试](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerIntegrationTest.java)
 
 ## 数据库设计
 
@@ -67,6 +67,7 @@ erDiagram
 - `tenant.code` 和 `platform_user.username` 分别全局唯一。用户创建入口去除用户名首尾空白并按 `Locale.ROOT` 转小写，数据库的 `utf8mb4_0900_as_ci` 使用户名唯一约束忽略大小写、区分重音。 [用户创建入口](../src/main/java/com/cloudopshub/identity/service/PlatformUserService.java)
 - `tenant_member` 的 `UNIQUE (tenant_id, user_id)` 约束的是字段组合。一个用户可加入多个租户，每个租户内只有一条成员记录和一个角色。成员表另有 `user_id` 索引。
 - `tenant_id` 引用 `tenant.id`，`user_id` 引用 `platform_user.id`。两个外键均为 `ON DELETE RESTRICT`，已有成员引用时禁止删除父记录。`role` 使用 `utf8mb4_0900_bin` 并受 `CHECK (role IN ('ADMIN', 'MEMBER'))` 约束。 [成员数据层测试](../src/test/java/com/cloudopshub/tenant/TenantMemberIntegrationTest.java)
+- Day 7 的 V3 另建 `platform_user_credential`。`user_id` 同时是主键和外键，引用 `platform_user.id`，删除规则为 `RESTRICT`。`password_hash` 保存 Argon2id 哈希。已有用户维持原 ID，缺少凭据记录时无法登录。 [V3 凭据迁移](../src/main/resources/db/migration/V3__create_platform_user_credential.sql)
 
 ## 角色查询接口
 
@@ -83,20 +84,20 @@ erDiagram
 
 同一受控身份请求乙公司 `/api/v1/tenants/102/members/me` 时，最小成功体为 `{"tenantId":102,"role":"MEMBER"}`。示例中的 ID 用于说明契约，真实 MySQL 测试使用数据库分配的 ID。 [接口实现](../src/main/java/com/cloudopshub/tenant/controller/TenantMemberController.java) · [状态和 JSON 断言](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerTest.java)
 
-## 登录接口草案
+## 登录接口契约
 
-以下为 Day 6 已确认方向下的接口草案，待 Day 7 实现。认证响应设置 `Cache-Control: no-store`，错误体沿用 `code` 和 `message`。浏览器通过同源 Cookie 保持登录态，API 直接返回状态码和 JSON。
+以下接口已在 Day 7 实现。认证响应设置 `Cache-Control: no-store`，有正文的响应使用 JSON，错误体为 `code` 和 `message`。浏览器通过同源 Cookie 保持登录态。 [安全过滤链](../src/main/java/com/cloudopshub/identity/security/ApiSecurityConfiguration.java) · [认证 Controller](../src/main/java/com/cloudopshub/identity/security/AuthenticationController.java)
 
 | 方法和路径 | 请求 | 成功响应 | 错误码 |
 | --- | --- | --- | --- |
 | `GET /api/v1/auth/csrf` | 无请求体，匿名可访问 | `200`，`{"headerName":"X-CSRF-TOKEN","token":"…"}` | — |
-| `POST /api/v1/auth/login` | `application/x-www-form-urlencoded`，字段 `username`、`password`，带 CSRF 请求头 | `200`，`{"userId":1001,"username":"xiaolin"}`。服务端建立认证会话，浏览器接收会话 Cookie | `401 INVALID_CREDENTIALS`，统一用于账号不存在、尚无凭据或密码错误。CSRF 缺失或无效返回 `403 CSRF_INVALID` |
+| `POST /api/v1/auth/login` | `application/x-www-form-urlencoded` 请求体包含 `username`、`password`，带 CSRF 请求头，URL 无查询参数 | `200`，`{"userId":1001,"username":"xiaolin"}`。服务端建立认证会话，浏览器接收会话 Cookie | 先校验 CSRF，缺失或无效返回 `403 CSRF_INVALID`。请求格式不符、账号不存在、尚无凭据或密码错误均返回 `401 INVALID_CREDENTIALS` |
 | `GET /api/v1/auth/me` | 无请求体，浏览器携带已有 Cookie | `200`，`{"userId":1001,"username":"xiaolin"}` | `401 AUTHENTICATION_REQUIRED`，会话缺失或已失效 |
-| `POST /api/v1/auth/logout` | 无请求体，带 CSRF 请求头 | `204`，服务端使会话失效并清除 Cookie | `403 CSRF_INVALID` |
+| `POST /api/v1/auth/logout` | 无请求体，带 CSRF 请求头 | `204`，无响应体，服务端使会话失效并清除 Cookie | `403 CSRF_INVALID` |
 
-页面刷新时调用 `GET /api/v1/auth/me` 确认登录态。登录表单收到 `401 INVALID_CREDENTIALS` 时显示通用凭据错误。受保护接口返回 `401 AUTHENTICATION_REQUIRED` 时清理前端用户和企业选择状态，回到登录页。现有角色查询返回 `403 TENANT_MEMBERSHIP_REQUIRED` 时保留登录态，提示目标企业不可访问。收到 `403 CSRF_INVALID` 时重新获取 Token，必要时检查登录态，再由用户决定是否重试。
+React 启动和刷新时调用 `GET /api/v1/auth/me`。接口返回 200 时显示真实用户名，返回 401 时显示登录页，连接异常时提供重试。错误密码保留登录页和凭据错误提示，登录或退出重试时重新取 CSRF Token。工作台的真实企业列表和切换后角色展示留到 Day 8，当前企业与角色示例仅出现在工作台预览。 [前端会话请求](../frontend/src/auth.ts) · [前端页面](../frontend/src/App.tsx)
 
-会话空闲超时为 30 分钟，登录成功更新会话 ID。会话 Cookie 使用 `HttpOnly`、`SameSite=Lax`、`Path=/`，本机回环 HTTP 使用 `Secure=false`，HTTPS 演示使用 `Secure=true`。浏览器在提交登录前获取 CSRF Token，并在登录成功或登出后的首次写操作前重新获取。真实登录和凭据表落在 Day 7，所属企业列表落在 Day 8。 [认证决策](DECISIONS.md) · [开发代理](../frontend/vite.config.ts)
+会话空闲超时为 30 分钟，登录成功更新会话 ID，认证会话中的密码和哈希已擦除。`JSESSIONID` 使用 `HttpOnly`、`SameSite=Lax` 和 `Path=/`。默认配置 `Secure=true`，本机 `local` profile 绑定回环地址并设置 `Secure=false`，便于通过 Vite 同源代理使用 HTTP。浏览器在每次提交登录或退出前获取 CSRF Token。 [会话配置](../src/main/resources/application.properties) · [本地配置](../src/main/resources/application-local.properties) · [认证测试](../src/test/java/com/cloudopshub/identity/AuthenticationControllerTest.java)
 
 ## 目标架构
 
