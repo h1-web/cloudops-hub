@@ -80,7 +80,34 @@ Day 5 核对了 `target/surefire-reports/` 中 2026-12-07 23:19 的五份 `TEST-
 2. 服务端从受信任的 `PlatformUserPrincipal` 取得调用方 ID，用它和目标 `tenantId` 一起查成员关系。客户端自报的 `userId` 不参与身份认定。
 3. Day 4 成功用例通过 MockMvc 在请求中注入 Principal。29 项历史测试验证了既定范围，真实凭据验证与登录态仍待接入。
 
-下一轮入口是确认真实登录方式与账号来源，再实现可信身份到平台用户的映射，补齐真实登录下的租户授权验收。登录方式、成员管理流程以及订单、计费和 AI 助手的范围仍待项目负责人确认。 [阶段入口](ROADMAP.md#阶段与下一轮入口)
+Day 5 确定下一轮先确认登录方式和账号来源。该项已在 Day 6 确认，可信身份映射及真实登录下的租户授权验收留到 Day 7。成员管理流程以及订单、计费和 AI 助手的范围仍待项目负责人确认。 [阶段入口](ROADMAP.md#阶段与下一轮入口)
+
+## Day 6 · 前端登录布局与工作台预览
+
+- 在 `frontend/` 建立 React、TypeScript、Vite 工程，保留 pnpm 锁文件。运行环境为 Node `24.22.3` 和 pnpm `11.25.0`。
+- 登录布局的输入和提交控件尚未启用。工作台预览提供甲、乙两家示例企业，角色分别显示为 `ADMIN` 和 `MEMBER`，资源清单显示空状态。切换和返回仅在浏览器中完成。
+- 在 `frontend/` 运行 `pnpm install --frozen-lockfile` 安装依赖，`pnpm dev` 启动开发服务器，打开 `http://127.0.0.1:5173/`。`pnpm build` 执行 TypeScript 检查并将构建结果输出到 `frontend/dist/`。
+- [Vite 开发配置](../frontend/vite.config.ts) 将相对路径 `/api` 转发到 `http://127.0.0.1:8080`，保留原请求路径，供 Day 7 接入同源会话登录。Day 7 计划实现 Spring Security、30 分钟空闲超时、CSRF 和 V3 独立凭据表。Day 8 接入所属企业列表。
+- `pnpm build` 通过。已在本机浏览器核对登录布局、打开预览、切换企业、角色更新、资源空状态和返回登录。
+- 预览中的企业、角色和资源空状态均来自前端示例数据。预览切换不创建会话，登录页也不提交或保存凭据。已确认独立演示账号、Argon2id 凭据表和可信平台用户 ID 映射，见 [决策记录](DECISIONS.md) 和 [Day 7 登录接口草案](PROJECT_CONTEXT.md#登录接口草案)。
+
+### IDEA PowerShell 找不到 pnpm
+
+如果 IDEA 的 PowerShell 5.1 报 `CommandNotFoundException`，先用 `Get-Command node,pnpm` 检查当前终端的 PATH。本机的 Codex 运行时已提供 Node 和 pnpm，可以把其路径临时加到当前 IDEA Terminal。若未安装该运行时，请使用已有的 Node 和 pnpm 安装路径。
+
+```powershell
+$runtime = Get-AppxPackage -Name 'OpenAI.CodexPrimaryRuntime*' |
+    Sort-Object Version -Descending |
+    Select-Object -First 1
+if (-not $runtime) { throw '当前用户未安装 Codex 运行时' }
+$nodeBin = Join-Path $runtime.InstallLocation 'dependencies\node\bin'
+$pnpmBin = Join-Path $runtime.InstallLocation 'dependencies\bin\fallback'
+$env:Path = "$nodeBin;$pnpmBin;$env:Path"
+node --version
+pnpm --version
+```
+
+版本命令只检查工具。若 Vite 已运行，可直接打开 `http://127.0.0.1:5173/`。若服务已停止，从项目根目录执行 `cd frontend`，再运行 `pnpm install --frozen-lockfile` 和 `pnpm dev`，然后在浏览器中打开终端显示的 `Local` 地址。PATH 只对当前终端有效，新开终端时需要重新配置。
 
 ## 后续更新
 
