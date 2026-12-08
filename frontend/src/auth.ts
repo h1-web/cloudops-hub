@@ -1,4 +1,6 @@
 export type CurrentUser = { userId: number; username: string }
+export type MyTenant = { tenantId: string; code: string; displayName: string }
+export type TenantRole = 'ADMIN' | 'MEMBER'
 
 type CsrfToken = { headerName: string; token: string }
 
@@ -8,8 +10,8 @@ export class AuthApiError extends Error {
   }
 }
 
-async function authRequest(endpoint: string, options: RequestInit = {}) {
-  const response = await fetch(`/api/v1/auth/${endpoint}`, {
+async function apiRequest(path: string, options: RequestInit = {}) {
+  const response = await fetch(`/api/v1${path}`, {
     ...options,
     credentials: 'same-origin',
     cache: 'no-store',
@@ -22,14 +24,14 @@ async function authRequest(endpoint: string, options: RequestInit = {}) {
 }
 
 async function csrfHeaders() {
-  const response = await authRequest('csrf')
+  const response = await apiRequest('/auth/csrf')
   const { headerName, token }: CsrfToken = await response.json()
   return { [headerName]: token }
 }
 
 export async function readSession(signal?: AbortSignal): Promise<CurrentUser | null> {
   try {
-    const response = await authRequest('me', { signal })
+    const response = await apiRequest('/auth/me', { signal })
     return await response.json()
   } catch (error) {
     if (error instanceof AuthApiError && error.status === 401) return null
@@ -37,8 +39,21 @@ export async function readSession(signal?: AbortSignal): Promise<CurrentUser | n
   }
 }
 
+export async function readMyTenants(signal: AbortSignal): Promise<MyTenant[]> {
+  const response = await apiRequest('/auth/me/tenants', { signal })
+  const { items }: { items: MyTenant[] } = await response.json()
+  return items
+}
+
+export async function readTenantRole(tenantId: string, signal: AbortSignal): Promise<TenantRole> {
+  const response = await apiRequest(`/tenants/${encodeURIComponent(tenantId)}/members/me`, { signal })
+  const { role } = await response.json()
+  if (role !== 'ADMIN' && role !== 'MEMBER') throw new Error('Unexpected tenant role')
+  return role
+}
+
 export async function signIn(username: string, password: string): Promise<CurrentUser> {
-  const response = await authRequest('login', {
+  const response = await apiRequest('/auth/login', {
     method: 'POST',
     headers: await csrfHeaders(),
     body: new URLSearchParams({ username, password }),
@@ -47,5 +62,5 @@ export async function signIn(username: string, password: string): Promise<Curren
 }
 
 export async function signOut() {
-  await authRequest('logout', { method: 'POST', headers: await csrfHeaders() })
+  await apiRequest('/auth/logout', { method: 'POST', headers: await csrfHeaders() })
 }

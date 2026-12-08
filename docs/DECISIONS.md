@@ -14,6 +14,7 @@
 | 隔离演示账号与 Argon2id 凭据 | Day 7 已应用 V3，`platform_user_credential.user_id` 为主键并引用 `platform_user.id`，`password_hash` 保存带随机盐和参数的 Argon2id 哈希。项目负责人已创建隔离演示账号 `cloudops-demo`。 [V3 SQL](../src/main/resources/db/migration/V3__create_platform_user_credential.sql) | 初始化密码由负责人在本机隐藏输入。既有用户和成员关系沿用原 ID，尚无凭据的用户按凭据无效处理。V3 只定义表结构。 |
 | 会话 Cookie 与 CSRF | Day 7 已实现。浏览器通过同源 Cookie 关联会话，登录和退出前获取 CSRF Token，后端校验写请求。 [登录接口契约](PROJECT_CONTEXT.md#登录接口契约) | 本机通过 Vite 代理相对路径 `/api` 并使用回环 HTTP。应用默认使用 `Secure` Cookie，HTTPS 演示域名到部署阶段决定。 |
 | 已认证身份与平台用户 ID 映射 | Day 7 已实现并通过真实 MySQL Web 验收。Spring Security 验证凭据后，从可信认证对象的用户详情读取 `platform_user.id`，映射为 `PlatformUserPrincipal`。 [角色查询接口](PROJECT_CONTEXT.md#角色查询接口) | 平台身份与租户角色分别处理。成员查询同时约束目标 `tenant_id` 和可信 `user_id`。Day 8 接入真实企业列表与角色切换。 |
+| 所属企业列表的 ID 表示 | Day 8 已实现接口与页面，并验证 ID 精度。真实 MySQL 和浏览器联调待验收。 [所属企业列表契约](PROJECT_CONTEXT.md#所属企业列表契约) | 新列表使用十进制字符串保留 `long` ID 的全部精度，Java 和 MySQL 继续使用 `long` 和 `BIGINT`。已有角色和认证响应延续数字型 ID，页面用列表中的字符串发起切换和角色查询。 |
 | Redis | 后续评估接入，具体用途和时机待定。 | 优先验证 MySQL 上的正确性。有明确缓存需求后，再确定键的租户隔离、失效策略和故障时的行为。 |
 | Codex 模式 B | 已采纳，适用于项目的全部技术协作。 | 在同一个工作入口完成讨论、实现、测试和项目管理。项目上下文、验收记录与技术取舍保存在仓库，供新聊天接续。 |
 

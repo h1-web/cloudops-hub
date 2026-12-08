@@ -1,8 +1,11 @@
 package com.cloudopshub.tenant.controller;
 
+import java.util.List;
+
 import com.cloudopshub.identity.security.ApiSecurityConfiguration;
 import com.cloudopshub.identity.security.PasswordHashConfiguration;
 import com.cloudopshub.identity.security.PlatformUserDetails;
+import com.cloudopshub.tenant.entity.Tenant;
 import com.cloudopshub.tenant.entity.TenantMember;
 import com.cloudopshub.tenant.entity.TenantRole;
 import com.cloudopshub.tenant.mapper.TenantMemberMapper;
@@ -37,6 +40,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class TenantMemberControllerTest {
 
 	private static final String ENDPOINT = "/api/v1/tenants/{tenantId}/members/me";
+	private static final String MY_TENANTS = "/api/v1/auth/me/tenants";
 	private static final long XIAOLIN_ID = 1001L;
 	private static final PlatformUserDetails XIAOLIN = new PlatformUserDetails(XIAOLIN_ID, "xiaolin", "test-only");
 
@@ -54,7 +58,7 @@ class TenantMemberControllerTest {
 	}
 
 	@ParameterizedTest
-	@CsvSource({"101,ADMIN", "102,MEMBER"})
+	@CsvSource({"101,ADMIN", "102,MEMBER", "9007199254740992,ADMIN", "9007199254740993,MEMBER"})
 	void returnsTheCallersRoleInTheRequestedTenant(long tenantId, TenantRole role) throws Exception {
 		TenantMember member = new TenantMember();
 		member.setTenantId(tenantId);
@@ -116,6 +120,57 @@ class TenantMemberControllerTest {
 				.param("userId", "3003")));
 		verify(tenantMemberMapper).selectByTenantAndUser(103L, XIAOLIN_ID);
 		verifyNoMoreInteractions(tenantMemberMapper);
+	}
+
+	@Test
+	void returnsOnlyTheCallersTenantsWithDistinctStringIds() throws Exception {
+		when(tenantMemberMapper.selectTenantsByUser(XIAOLIN_ID)).thenReturn(List.of(
+				tenant(9007199254740992L, "company-a", "甲公司"),
+				tenant(9007199254740993L, "company-b", "乙公司")));
+
+		mockMvc.perform(get(MY_TENANTS).with(user(XIAOLIN))
+				.header("X-User-Id", 2002L).param("userId", "3003"))
+				.andExpect(status().isOk())
+				.andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+				.andExpect(content().json("""
+						{"items":[
+						  {"tenantId":"9007199254740992","code":"company-a","displayName":"甲公司"},
+						  {"tenantId":"9007199254740993","code":"company-b","displayName":"乙公司"}
+						]}
+						""", JsonCompareMode.STRICT));
+		verify(tenantMemberMapper).selectTenantsByUser(XIAOLIN_ID);
+		verifyNoMoreInteractions(tenantMemberMapper);
+	}
+
+	@Test
+	void returnsAnEmptyTenantListForAnAuthenticatedUserWithoutMembership() throws Exception {
+		when(tenantMemberMapper.selectTenantsByUser(XIAOLIN_ID)).thenReturn(List.of());
+
+		mockMvc.perform(get(MY_TENANTS).with(user(XIAOLIN)))
+				.andExpect(status().isOk())
+				.andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+				.andExpect(content().json("""
+						{"items":[]}
+						""", JsonCompareMode.STRICT));
+		verify(tenantMemberMapper).selectTenantsByUser(XIAOLIN_ID);
+		verifyNoMoreInteractions(tenantMemberMapper);
+	}
+
+	@Test
+	void refusesTenantListingWithoutATrustedPrincipal() throws Exception {
+		expectAuthenticationRequired(mockMvc.perform(get(MY_TENANTS)));
+		expectAuthenticationRequired(mockMvc.perform(get(MY_TENANTS)
+				.header("X-User-Id", XIAOLIN_ID).param("userId", Long.toString(XIAOLIN_ID))));
+		expectAuthenticationRequired(mockMvc.perform(get(MY_TENANTS).with(user(XIAOLIN.getUsername()))));
+		verifyNoInteractions(tenantMemberMapper);
+	}
+
+	private static Tenant tenant(long id, String code, String displayName) {
+		Tenant tenant = new Tenant();
+		tenant.setId(id);
+		tenant.setCode(code);
+		tenant.setDisplayName(displayName);
+		return tenant;
 	}
 
 	private static void expectAuthenticationRequired(ResultActions response) throws Exception {

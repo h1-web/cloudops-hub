@@ -1,8 +1,10 @@
 package com.cloudopshub.tenant.service;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
+import com.cloudopshub.tenant.entity.Tenant;
 import com.cloudopshub.tenant.entity.TenantMember;
 import com.cloudopshub.tenant.entity.TenantRole;
 import com.cloudopshub.tenant.mapper.TenantMemberMapper;
@@ -16,6 +18,10 @@ public class TenantMemberService {
 
 	public TenantMemberService(TenantMemberMapper tenantMemberMapper) {
 		this.tenantMemberMapper = tenantMemberMapper;
+	}
+
+	public List<Tenant> findTenantsForUser(long callerUserId) {
+		return tenantMemberMapper.selectTenantsByUser(callerUserId);
 	}
 
 	public Optional<TenantMember> findMember(long tenantId, long userId) {

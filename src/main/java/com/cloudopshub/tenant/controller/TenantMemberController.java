@@ -2,10 +2,11 @@ package com.cloudopshub.tenant.controller;
 
 import java.util.regex.Pattern;
 
-import com.cloudopshub.identity.security.PlatformUserPrincipal;
 import com.cloudopshub.identity.security.PlatformUserDetails;
+import com.cloudopshub.identity.security.PlatformUserPrincipal;
 import com.cloudopshub.tenant.dto.ApiErrorResponse;
 import com.cloudopshub.tenant.dto.MyTenantRoleResponse;
+import com.cloudopshub.tenant.dto.MyTenantsResponse;
 import com.cloudopshub.tenant.entity.TenantRole;
 import com.cloudopshub.tenant.service.TenantMemberService;
 import com.cloudopshub.tenant.service.TenantMembershipRequiredException;
@@ -29,13 +30,21 @@ public class TenantMemberController {
 		this.tenantMemberService = tenantMemberService;
 	}
 
+	@GetMapping("/api/v1/auth/me/tenants")
+	public ResponseEntity<?> getMyTenants(Authentication authentication) {
+		PlatformUserPrincipal caller = authenticatedCaller(authentication);
+		if (caller == null) {
+			return authenticationRequired();
+		}
+		return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+				.body(MyTenantsResponse.from(tenantMemberService.findTenantsForUser(caller.userId())));
+	}
+
 	@GetMapping("/api/v1/tenants/{tenantId}/members/me")
 	public ResponseEntity<?> getMyRole(@PathVariable("tenantId") String tenantId, Authentication authentication) {
-		PlatformUserPrincipal caller = PlatformUserDetails.authenticatedUser(authentication)
-				.map(user -> new PlatformUserPrincipal(user.userId()))
-				.orElse(null);
+		PlatformUserPrincipal caller = authenticatedCaller(authentication);
 		if (caller == null) {
-			return error(HttpStatus.UNAUTHORIZED, "AUTHENTICATION_REQUIRED", "需要已认证的调用方身份");
+			return authenticationRequired();
 		}
 
 		if (!TENANT_ID.matcher(tenantId).matches()) {
@@ -59,6 +68,16 @@ public class TenantMemberController {
 	@ExceptionHandler(TenantMembershipRequiredException.class)
 	ResponseEntity<ApiErrorResponse> membershipRequired() {
 		return error(HttpStatus.FORBIDDEN, "TENANT_MEMBERSHIP_REQUIRED", "无权访问目标租户");
+	}
+
+	private static PlatformUserPrincipal authenticatedCaller(Authentication authentication) {
+		return PlatformUserDetails.authenticatedUser(authentication)
+				.map(user -> new PlatformUserPrincipal(user.userId()))
+				.orElse(null);
+	}
+
+	private static ResponseEntity<ApiErrorResponse> authenticationRequired() {
+		return error(HttpStatus.UNAUTHORIZED, "AUTHENTICATION_REQUIRED", "需要已认证的调用方身份");
 	}
 
 	private static ResponseEntity<ApiErrorResponse> invalidTenantId() {

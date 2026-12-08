@@ -10,8 +10,8 @@ CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理后端�
 
 | 产品范围 | 核心场景与验收条件 |
 | --- | --- |
-| 当前已实现 | 建立平台用户、企业租户和成员关系。用户名全局唯一，同一用户在同一租户最多一条成员记录。浏览器支持真实账号登录、刷新恢复会话和退出。已认证调用方可查询自己在目标租户的角色。未加入的租户返回 403，缺少可信身份返回 401，可信身份下非法租户 ID 返回 400。 |
-| 路线图已规划 | Day 8 接入真实企业列表，并在切换企业后展示目标租户角色。后续交付企业成员管理、云账号接入、资源清单、同步与审计。按路线图验证租户隔离、凭据保护、同步幂等以及关键操作可追溯。 |
+| 当前已实现 | 建立平台用户、企业租户和成员关系。用户名全局唯一，同一用户在同一租户最多一条成员记录。浏览器支持真实账号登录、刷新恢复会话和退出。工作台显示当前用户所属企业，切换后查询本人在目标租户的角色。未加入的租户返回 403，缺少可信身份返回 401，可信身份下非法租户 ID 返回 400。 |
+| 路线图已规划 | 下一步验收 Day 8 的所属企业列表、企业切换和会话过期处理。后续交付企业成员管理、云账号接入、资源清单、同步与审计。按路线图验证租户隔离、凭据保护、同步幂等以及关键操作可追溯。 |
 | 尚未确定 | 成员邀请和角色管理的具体流程、首个云厂商与首批资源类型均待确认。订单、计费、AI 助手是否纳入产品以及优先级也待确认。 |
 
 第一周验收覆盖成员模型、受控身份下的角色查询及设计文档。Day 7 使用隔离演示账号通过真实浏览器验收，并在 MySQL 测试库验证了已认证身份的租户查询。 [路线图](ROADMAP.md) · [第一周验收](PROGRESS.md#第一周交付验收) · [Day 7 浏览器验收](PROGRESS.md#day-7-前端会话联调)
@@ -95,9 +95,25 @@ erDiagram
 | `GET /api/v1/auth/me` | 无请求体，浏览器携带已有 Cookie | `200`，`{"userId":1001,"username":"xiaolin"}` | `401 AUTHENTICATION_REQUIRED`，会话缺失或已失效 |
 | `POST /api/v1/auth/logout` | 无请求体，带 CSRF 请求头 | `204`，无响应体，服务端使会话失效并清除 Cookie | `403 CSRF_INVALID` |
 
-React 启动和刷新时调用 `GET /api/v1/auth/me`。接口返回 200 时显示真实用户名，返回 401 时显示登录页，连接异常时提供重试。错误密码保留登录页和凭据错误提示，登录或退出重试时重新取 CSRF Token。工作台的真实企业列表和切换后角色展示留到 Day 8，当前企业与角色示例仅出现在工作台预览。 [前端会话请求](../frontend/src/auth.ts) · [前端页面](../frontend/src/App.tsx)
+登录和登录状态接口的 `userId` 沿用 Java `long` 和 JSON 数值，前端 `CurrentUser.userId` 声明为 TypeScript `number`。浏览器能安全区分的正整数 ID 范围是 `1` 至 `9007199254740991`（`Number.MAX_SAFE_INTEGER`）。超过该范围的 ID 在 `response.json()` 解析后可能失真。当前页面只展示 `username`。Day 8 延续该响应契约，会话身份由服务端确定，页面选择企业时使用企业列表中的字符串 `tenantId`。 [前端认证类型](../frontend/src/auth.ts)
+
+React 启动和刷新时调用 `GET /api/v1/auth/me`。接口返回 200 时显示真实用户名，返回 401 时显示登录页，连接异常时提供重试。错误密码保留登录页和凭据错误提示，登录或退出重试时重新取 CSRF Token。已登录工作台加载所属企业及选中企业的角色。企业与角色示例仅出现在工作台预览。 [前端会话请求](../frontend/src/auth.ts) · [前端页面](../frontend/src/App.tsx)
 
 会话空闲超时为 30 分钟，登录成功更新会话 ID，认证会话中的密码和哈希已擦除。`JSESSIONID` 使用 `HttpOnly`、`SameSite=Lax` 和 `Path=/`。默认配置 `Secure=true`，本机 `local` profile 绑定回环地址并设置 `Secure=false`，便于通过 Vite 同源代理使用 HTTP。浏览器在每次提交登录或退出前获取 CSRF Token。 [会话配置](../src/main/resources/application.properties) · [本地配置](../src/main/resources/application-local.properties) · [认证测试](../src/test/java/com/cloudopshub/identity/AuthenticationControllerTest.java)
+
+## 所属企业列表契约
+
+Day 8 已实现 `GET /api/v1/auth/me/tenants`。请求无查询参数和请求体，浏览器携带同源会话 Cookie。服务端使用当前会话的可信平台用户 ID 查询成员关系，只返回该用户所属的企业，按企业 ID 数值升序排列。响应使用 JSON，并设置 `Cache-Control: no-store`。 [租户列表查询](../src/main/java/com/cloudopshub/tenant/mapper/TenantMemberMapper.java)
+
+| 状态 | 场景 | 响应示例 |
+| --- | --- | --- |
+| `200` | 当前用户有所属企业 | `{"items":[{"tenantId":"101","code":"company-a","displayName":"甲公司"}]}` |
+| `200` | 当前用户未加入任何企业 | `{"items":[]}` |
+| `401` | 会话缺失或失效 | `{"code":"AUTHENTICATION_REQUIRED","message":"需要已认证的调用方身份"}` |
+
+每个列表项的 `tenantId`、`code` 和 `displayName` 都是必有的 JSON 字符串。`tenantId` 使用无前导零的 ASCII 十进制正整数文本，范围为 `1` 至 `9223372036854775807`（含端点）。Java 与 MySQL 内部仍使用 `long` 和有符号 `BIGINT`，在构造列表响应时将 ID 转为字符串。`code` 和 `displayName` 取自 `tenant.code` 与 `tenant.display_name`。
+
+页面默认选中列表中的第一家企业，将列表项的 `tenantId` 原样用作选择器的值，构造角色查询路径时使用 `encodeURIComponent(tenantId)`。现有 `/members/me` 继续返回数值型 `tenantId`，页面只读取其 `role` 字段，并沿用发起这次请求的字符串 ID 标识目标企业。切换时清除旧角色并取消上次请求。列表或角色查询返回 `401` 时回到登录页并清除用户、企业选择和角色。角色查询返回 `403` 时显示权限提示并保留登录态。 [前端实现](../frontend/src/TenantWorkspace.tsx) · [现有角色查询契约](#角色查询接口) · [ID 精度验证](PROGRESS.md#day-8--企业-id-契约)
 
 ## 目标架构
 

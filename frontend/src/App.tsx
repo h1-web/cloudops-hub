@@ -1,8 +1,9 @@
 import { ArrowLeft, ArrowUpRight, Building2, Cloud, Database, Info, Layers3, LockKeyhole, LogOut, ShieldCheck, UserRound } from 'lucide-react'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { FormEvent } from 'react'
 import { AuthApiError, readSession, signIn, signOut } from './auth'
 import type { CurrentUser } from './auth'
+import { TenantWorkspace } from './TenantWorkspace'
 
 const companies = {
   a: { name: '甲公司', role: 'ADMIN', roleName: '管理员' },
@@ -184,16 +185,7 @@ function SignedInWorkspace({ user, onSignOut }: { user: CurrentUser; onSignOut: 
         </button>
       </div>
       {failed && <p className="request-error logout-error" role="alert">退出请求未完成，请重试。</p>}
-      <section className="resource-panel" aria-labelledby="tenant-access-title">
-        <div className="resource-heading">
-          <h2 id="tenant-access-title">企业与资源</h2>
-        </div>
-        <div className="empty-state">
-          <span className="empty-icon" aria-hidden="true"><Building2 size={28} strokeWidth={1.7} /></span>
-          <strong>所属企业列表将在 Day 8 接入</strong>
-          <a className="session-link" href="#preview">打开示例工作台预览 <ArrowUpRight size={16} aria-hidden="true" /></a>
-        </div>
-      </section>
+      <TenantWorkspace onSessionExpired={onSignOut} />
     </div>
   )
 }
@@ -220,6 +212,10 @@ export function App() {
   const main = useRef<HTMLElement>(null)
   const page = preview ? 'preview' : session.status
   const previousPage = useRef(page)
+  const endSession = useCallback(() => {
+    setSession({ status: 'signedOut' })
+    window.location.hash = '#login'
+  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -261,10 +257,7 @@ export function App() {
       </header>
       <main ref={main} className={`page-frame ${preview || signedIn ? 'workspace-main' : 'login-main'}`}>
         {preview ? <WorkspacePreview /> : session.status === 'signedIn' ? (
-          <SignedInWorkspace user={session.user} onSignOut={() => {
-            setSession({ status: 'signedOut' })
-            window.location.hash = '#login'
-          }} />
+          <SignedInWorkspace user={session.user} onSignOut={endSession} />
         ) : session.status === 'signedOut' ? (
           <LoginPage onSignIn={(user) => {
             setSession({ status: 'signedIn', user })

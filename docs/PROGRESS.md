@@ -172,6 +172,38 @@ try {
 3. 确认前端开发服务器正在监听 `127.0.0.1:5173`。如未启动，在另一个 IDEA Terminal 执行 `cd frontend` 和 `pnpm dev`。浏览器从 `http://127.0.0.1:5173/` 进入，Vite 将相对路径 `/api` 转发到后端 `127.0.0.1:8080`。
 4. 先用错误密码，确认留在登录页且显示凭据错误；再用正确密码，确认工作台显示 `cloudops-demo`。刷新页面应保持登录，点击「退出登录」应回到登录页，再刷新仍应处于未登录状态。
 
+## Day 8 · 企业 ID 契约
+
+2026-12-08 已核对角色 Controller 和 DTO、认证响应 DTO、前端认证类型，以及 V1/V2 的 `BIGINT` 定义。[所属企业列表契约](PROJECT_CONTEXT.md#所属企业列表契约)确认新接口输出字符串 `tenantId`，前端以该值选择企业和构造角色查询路径。现有角色响应和登录状态响应的数字型 ID 保持原契约。
+
+使用 Node.js `v24.22.3` 执行 `node --input-type=module -`，用样例列表验证 JSON 序列化和解析后得到两个不同的选择器值，并精确生成以下两条路径。断言同时确认两个 ID 相差 `1`，转换为 JavaScript `Number` 后却得到相同的值。
+
+- `/api/v1/tenants/9007199254740992/members/me`
+- `/api/v1/tenants/9007199254740993/members/me`
+
+接口、页面和联调的状态见 [Day 8 所属企业列表与角色切换](#day-8--所属企业列表与角色切换)。
+
+## Day 8 · 会话空闲超时验收
+
+2026-12-08 核对了 [应用默认配置](../src/main/resources/application.properties) 中的 `server.servlet.session.timeout=30m`。临时验收实例以 `local` profile 启动真实嵌入式 Tomcat 11.0.27，绑定回环随机端口，启动参数覆盖为 `--server.servlet.session.timeout=1m`。容器创建会话时 `HttpSession.getMaxInactiveInterval()` 为 `60` 秒，项目默认配置保持原值。
+
+- `GET /api/v1/auth/csrf` 获取 Token，`POST /api/v1/auth/login` 表单登录返回 `200` 并更新会话 ID。
+- 携带登录后发放的 `JSESSIONID` 访问 `GET /api/v1/auth/me`，返回 `200` 和正确的测试用户名。
+- 随后空闲 `65005 ms`，期间无请求。再次携带同一个 `JSESSIONID` 请求同一路径，返回 `401 AUTHENTICATION_REQUIRED`。
+
+`mvnw.cmd --batch-mode --no-transfer-progress "-Dcloudops.mysql.integration=false" test-compile` 通过。临时 Java 验收程序通过真实 HTTP 调用项目的 Spring Security、CSRF 和 Argon2id 认证逻辑，仅以随机生成的内存测试凭据替代数据库查询。验收未连接 MySQL，无需 `cloudops-demo` 密码。浏览器中的实际表现见下方手工验收记录。
+
+## Day 8 · 所属企业列表与角色切换
+
+2026-12-08 实现了 [所属企业列表](PROJECT_CONTEXT.md#所属企业列表契约)。Mapper 使用会话用户 ID 联查成员关系与企业，按企业 ID 升序返回，响应将 ID 转为字符串。前端默认选择第一家企业，切换时清除旧角色并取消旧查询。请求返回 `401` 时清除登录及企业状态并回到登录页。角色请求返回 `403` 时保留登录态。
+
+- `./mvnw.cmd --batch-mode --no-transfer-progress '-Dcloudops.mysql.integration=false' '-Dcloudops.demo.init=false' test` 通过。Surefire 共 37 项，23 项通过、0 失败、0 错误、14 跳过。租户 Web 层 18 项通过，覆盖无成员关系、无可信身份、伪造用户 ID 及两个相邻的大整数 ID。
+- `pnpm build` 通过。用 Node 实际调用前端请求模块，替换 HTTP 响应后验证两个大整数 ID 的路径、角色字段读取、空列表及 `401` / `403` 状态传递。
+- **真实 MySQL 回归已通过。** 2026-12-08 17:30 的 Surefire 报告确认启用了 `cloudops.mysql.integration=true`，并保留 `cloudops.demo.init=false`。41 项中 40 项通过、0 失败、0 错误，唯一跳过的是 `LocalDemoAccountInitializationTest.createsDemoUserWithTwoMemberships`。Flyway 校验了 3 条迁移，确认 `cloudops_hub_test` 处于 V3，无待执行迁移。MySQL Web 集成测试全部通过，覆盖所属企业列表、无成员时的空列表、伪造用户 ID 无法扩大查询范围，以及租户角色查询。
+- **浏览器手工验收已通过。** 2026-12-08，项目负责人使用现有 `cloudops-demo` 登录，确认工作台显示真实所属企业及对应角色，且会话空闲过期后切换企业会回到登录页。
+
+Day 8 已验收。Day 9 将创建租户与首位管理员，并验证两者在同一事务中写入。 [路线图](ROADMAP.md#阶段与下一轮入口)
+
 ## 后续更新
 
 每次完成开发任务后记录日期、任务、可核实成果、实际检查、未覆盖项和下一步。先保留原始验证结果，再据此更新状态。有提交时附短哈希，有阻塞时注明解除条件。

@@ -1,0 +1,127 @@
+import { Building2, Cloud, ShieldCheck } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { AuthApiError, readMyTenants, readTenantRole } from './auth'
+import type { MyTenant, TenantRole } from './auth'
+
+type TenantListState = { status: 'loading' | 'failed' } | { status: 'ready'; items: MyTenant[] }
+type RoleState = { status: 'loading' | 'failed' | 'forbidden' } | { status: 'ready'; role: TenantRole }
+
+export function TenantWorkspace({ onSessionExpired }: { onSessionExpired: () => void }) {
+  const [tenants, setTenants] = useState<TenantListState>({ status: 'loading' })
+  const [selectedTenantId, setSelectedTenantId] = useState<string>()
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    const request = new AbortController()
+    readMyTenants(request.signal).then(
+      (items) => {
+        if (!request.signal.aborted) setTenants({ status: 'ready', items })
+      },
+      (error: unknown) => {
+        if (request.signal.aborted) return
+        if (error instanceof AuthApiError && error.status === 401) onSessionExpired()
+        else setTenants({ status: 'failed' })
+      },
+    )
+    return () => request.abort()
+  }, [attempt, onSessionExpired])
+
+  const activeTenant = tenants.status === 'ready'
+    ? tenants.items.find(({ tenantId }) => tenantId === selectedTenantId) ?? tenants.items[0]
+    : undefined
+
+  if (!activeTenant || tenants.status !== 'ready') {
+    return (
+      <section className="resource-panel" aria-label="所属企业">
+        <div className="empty-state">
+          <span className="empty-icon" aria-hidden="true"><Building2 size={28} strokeWidth={1.7} /></span>
+          {tenants.status === 'loading' ? <p role="status">正在加载所属企业…</p> : tenants.status === 'failed' ? (
+            <>
+              <p role="alert">无法加载所属企业。</p>
+              <button type="button" className="session-button" onClick={() => {
+                setTenants({ status: 'loading' })
+                setAttempt((value) => value + 1)
+              }}>重试企业列表</button>
+            </>
+          ) : <p role="status">你还未加入任何企业。</p>}
+        </div>
+      </section>
+    )
+  }
+
+  return (
+    <>
+      <section className="context-panel" aria-label="企业与角色">
+        <div className="context-item">
+          <span className="context-icon" aria-hidden="true"><Building2 size={21} /></span>
+          <div className="context-content">
+            <label htmlFor="tenant">当前企业</label>
+            <select id="tenant" value={activeTenant.tenantId} onChange={(event) => setSelectedTenantId(event.target.value)}>
+              {tenants.items.map((tenant) => (
+                <option key={tenant.tenantId} value={tenant.tenantId}>{tenant.displayName}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <TenantRolePanel key={activeTenant.tenantId} tenantId={activeTenant.tenantId} onSessionExpired={onSessionExpired} />
+      </section>
+      <section className="resource-panel" aria-labelledby="tenant-resource-title">
+        <div className="resource-heading">
+          <h2 id="tenant-resource-title">资源清单</h2>
+        </div>
+        <div className="empty-state">
+          <span className="empty-icon" aria-hidden="true"><Cloud size={30} strokeWidth={1.7} /></span>
+          <p>云资源查询尚未接入。</p>
+        </div>
+      </section>
+    </>
+  )
+}
+
+function TenantRolePanel({ tenantId, onSessionExpired }: { tenantId: string; onSessionExpired: () => void }) {
+  const [state, setState] = useState<RoleState>({ status: 'loading' })
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    const request = new AbortController()
+    readTenantRole(tenantId, request.signal).then(
+      (role) => {
+        if (!request.signal.aborted) setState({ status: 'ready', role })
+      },
+      (error: unknown) => {
+        if (request.signal.aborted) return
+        if (error instanceof AuthApiError && error.status === 401) onSessionExpired()
+        else setState({ status: error instanceof AuthApiError && error.status === 403 ? 'forbidden' : 'failed' })
+      },
+    )
+    return () => request.abort()
+  }, [attempt, onSessionExpired, tenantId])
+
+  return (
+    <div className="context-item">
+      <span className="context-icon" aria-hidden="true"><ShieldCheck size={22} /></span>
+      <div className="context-content">
+        <p className="context-label">当前角色</p>
+        <div className="role" aria-live="polite">
+          {state.status === 'loading' && <span>正在查询角色…</span>}
+          {state.status === 'ready' && (
+            <>
+              <strong>{state.role === 'ADMIN' ? '管理员' : '普通成员'}</strong>
+              <span className="role-badge">{state.role}</span>
+            </>
+          )}
+          {state.status === 'forbidden' && <span>你无权访问此企业。</span>}
+          {state.status === 'failed' && (
+            <>
+              <span>无法查询角色。</span>
+              <button className="session-button" type="button" onClick={() => {
+                setState({ status: 'loading' })
+                setAttempt((value) => value + 1)
+              }}>重试角色查询</button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
