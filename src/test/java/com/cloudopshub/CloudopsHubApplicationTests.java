@@ -2,6 +2,7 @@ package com.cloudopshub;
 
 import com.cloudopshub.identity.mapper.PlatformUserMapper;
 import com.cloudopshub.identity.mapper.PlatformUserCredentialMapper;
+import com.cloudopshub.tenant.mapper.TenantMapper;
 import com.cloudopshub.tenant.mapper.TenantMemberMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -21,6 +22,8 @@ class CloudopsHubApplicationTests {
 
 	@MockitoBean
 	private TenantMemberMapper tenantMemberMapper;
+	@MockitoBean
+	private TenantMapper tenantMapper;
 
 	@Test
 	void contextLoads() {

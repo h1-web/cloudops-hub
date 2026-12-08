@@ -204,6 +204,17 @@ try {
 
 Day 8 已验收。Day 9 将创建租户与首位管理员，并验证两者在同一事务中写入。 [路线图](ROADMAP.md#阶段与下一轮入口)
 
+## Day 9 · 创建企业与首位管理员
+
+2026-12-08 基于 `f9d4843` 实现 [创建企业接口](PROJECT_CONTEXT.md#创建企业接口)。服务端使用已有会话和 CSRF，从可信身份取得创建人，规范化编码后在同一个事务内插入企业及其首位 `ADMIN`。只将 `uk_tenant_code` 的重复键错误映射为 `409 TENANT_CODE_CONFLICT`。现有企业列表和角色查询契约保持原样。
+
+- `./mvnw.cmd --batch-mode --no-transfer-progress '-Dcloudops.mysql.integration=false' '-Dcloudops.demo.init=false' test` 通过。Surefire 共 63 项，47 项通过、0 失败、0 错误、16 跳过。新增的 24 项接口测试覆盖输入规范化与边界、创建人和角色防伪、认证、CSRF、编码冲突，以及其他数据库异常不会误报为编码冲突。
+- **真实 MySQL 回归已通过。** 2026-12-08 18:16 的 Surefire 报告确认 `cloudops.mysql.integration=true`。67 项中 66 项通过、0 失败、0 错误，演示账号初始化因 `cloudops.demo.init=false` 按预期跳过。Flyway 校验了 3 条迁移，确认测试库处于 V3，无待执行迁移。
+- `TenantCreationIntegrationTest` 两项均通过。成功用例查库确认企业与首位 `ADMIN` 均已提交，重复编码返回 `409`，库中仍只有一条企业记录和一条成员记录。回滚用例让首位管理员的 `tenant_member` 写入因外键失败。应用事务结束后独立查库，确认本次企业记录数为零。用例没有外层测试事务。
+- **浏览器手工验收已通过。** 项目负责人使用现有 `cloudops-demo` 创建企业，确认工作台自动选中新企业并显示 `ADMIN`。再次提交相同编码时收到冲突提示，没有重复创建。
+
+Day 9 已验收。下一步是 Day 10，由管理员将已有用户加入目标企业。 [路线图](ROADMAP.md#阶段与下一轮入口)
+
 ## 后续更新
 
 每次完成开发任务后记录日期、任务、可核实成果、实际检查、未覆盖项和下一步。先保留原始验证结果，再据此更新状态。有提交时附短哈希，有阻塞时注明解除条件。

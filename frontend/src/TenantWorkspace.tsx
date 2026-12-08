@@ -2,78 +2,97 @@ import { Building2, Cloud, ShieldCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AuthApiError, readMyTenants, readTenantRole } from './auth'
 import type { MyTenant, TenantRole } from './auth'
+import { CreateTenantForm } from './CreateTenantForm'
 
-type TenantListState = { status: 'loading' | 'failed' } | { status: 'ready'; items: MyTenant[] }
+type TenantListState = { status: 'loading' | 'failed'; createdTenantId?: string }
+  | { status: 'ready'; items: MyTenant[]; selectedTenantId?: string }
 type RoleState = { status: 'loading' | 'failed' | 'forbidden' } | { status: 'ready'; role: TenantRole }
 
 export function TenantWorkspace({ onSessionExpired }: { onSessionExpired: () => void }) {
   const [tenants, setTenants] = useState<TenantListState>({ status: 'loading' })
-  const [selectedTenantId, setSelectedTenantId] = useState<string>()
-  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
+    if (tenants.status !== 'loading') return
+
     const request = new AbortController()
+    const { createdTenantId } = tenants
+    function complete(next: TenantListState) {
+      if (!request.signal.aborted) setTenants((current) => current === tenants ? next : current)
+    }
+
     readMyTenants(request.signal).then(
       (items) => {
-        if (!request.signal.aborted) setTenants({ status: 'ready', items })
+        if (createdTenantId !== undefined && !items.some(({ tenantId }) => tenantId === createdTenantId)) {
+          complete({ status: 'failed', createdTenantId })
+          return
+        }
+        complete({ status: 'ready', items, selectedTenantId: createdTenantId })
       },
       (error: unknown) => {
         if (request.signal.aborted) return
         if (error instanceof AuthApiError && error.status === 401) onSessionExpired()
-        else setTenants({ status: 'failed' })
+        else complete({ status: 'failed', createdTenantId })
       },
     )
     return () => request.abort()
-  }, [attempt, onSessionExpired])
+  }, [tenants, onSessionExpired])
 
   const activeTenant = tenants.status === 'ready'
-    ? tenants.items.find(({ tenantId }) => tenantId === selectedTenantId) ?? tenants.items[0]
+    ? tenants.items.find(({ tenantId }) => tenantId === tenants.selectedTenantId) ?? tenants.items[0]
     : undefined
-
-  if (!activeTenant || tenants.status !== 'ready') {
-    return (
-      <section className="resource-panel" aria-label="所属企业">
-        <div className="empty-state">
-          <span className="empty-icon" aria-hidden="true"><Building2 size={28} strokeWidth={1.7} /></span>
-          {tenants.status === 'loading' ? <p role="status">正在加载所属企业…</p> : tenants.status === 'failed' ? (
-            <>
-              <p role="alert">无法加载所属企业。</p>
-              <button type="button" className="session-button" onClick={() => {
-                setTenants({ status: 'loading' })
-                setAttempt((value) => value + 1)
-              }}>重试企业列表</button>
-            </>
-          ) : <p role="status">你还未加入任何企业。</p>}
-        </div>
-      </section>
-    )
-  }
+  const createdTenantId = tenants.status === 'ready' ? undefined : tenants.createdTenantId
+  const awaitingList = createdTenantId !== undefined
 
   return (
     <>
-      <section className="context-panel" aria-label="企业与角色">
-        <div className="context-item">
-          <span className="context-icon" aria-hidden="true"><Building2 size={21} /></span>
-          <div className="context-content">
-            <label htmlFor="tenant">当前企业</label>
-            <select id="tenant" value={activeTenant.tenantId} onChange={(event) => setSelectedTenantId(event.target.value)}>
-              {tenants.items.map((tenant) => (
-                <option key={tenant.tenantId} value={tenant.tenantId}>{tenant.displayName}</option>
-              ))}
-            </select>
+      <CreateTenantForm awaitingList={awaitingList} onSessionExpired={onSessionExpired}
+        onCreated={(tenantId) => setTenants({ status: 'loading', createdTenantId: tenantId })} />
+      {activeTenant && tenants.status === 'ready' ? (
+        <>
+          <section className="context-panel" aria-label="企业与角色">
+            <div className="context-item">
+              <span className="context-icon" aria-hidden="true"><Building2 size={21} /></span>
+              <div className="context-content">
+                <label htmlFor="tenant">当前企业</label>
+                <select id="tenant" value={activeTenant.tenantId} onChange={(event) => {
+                  const selectedTenantId = event.target.value
+                  setTenants((current) => current.status === 'ready' ? { ...current, selectedTenantId } : current)
+                }}>
+                  {tenants.items.map((tenant) => (
+                    <option key={tenant.tenantId} value={tenant.tenantId}>{tenant.displayName}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <TenantRolePanel key={activeTenant.tenantId} tenantId={activeTenant.tenantId} onSessionExpired={onSessionExpired} />
+          </section>
+          <section className="resource-panel" aria-labelledby="tenant-resource-title">
+            <div className="resource-heading">
+              <h2 id="tenant-resource-title">资源清单</h2>
+            </div>
+            <div className="empty-state">
+              <span className="empty-icon" aria-hidden="true"><Cloud size={30} strokeWidth={1.7} /></span>
+              <p>云资源查询尚未接入。</p>
+            </div>
+          </section>
+        </>
+      ) : (
+        <section className="resource-panel" aria-label="所属企业">
+          <div className="empty-state">
+            <span className="empty-icon" aria-hidden="true"><Building2 size={28} strokeWidth={1.7} /></span>
+            {tenants.status === 'loading' ? (
+              <p role="status">{awaitingList ? '企业已创建，正在刷新列表…' : '正在加载所属企业…'}</p>
+            ) : tenants.status === 'failed' ? (
+              <>
+                <p role="alert">{awaitingList ? '企业已创建，列表加载失败' : '无法加载所属企业。'}</p>
+                <button type="button" className="session-button" onClick={() => setTenants({ status: 'loading', createdTenantId })}>
+                  {awaitingList ? '重试刷新' : '重试企业列表'}
+                </button>
+              </>
+            ) : <p role="status">你还未加入任何企业。</p>}
           </div>
-        </div>
-        <TenantRolePanel key={activeTenant.tenantId} tenantId={activeTenant.tenantId} onSessionExpired={onSessionExpired} />
-      </section>
-      <section className="resource-panel" aria-labelledby="tenant-resource-title">
-        <div className="resource-heading">
-          <h2 id="tenant-resource-title">资源清单</h2>
-        </div>
-        <div className="empty-state">
-          <span className="empty-icon" aria-hidden="true"><Cloud size={30} strokeWidth={1.7} /></span>
-          <p>云资源查询尚未接入。</p>
-        </div>
-      </section>
+        </section>
+      )}
     </>
   )
 }

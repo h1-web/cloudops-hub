@@ -115,6 +115,25 @@ Day 8 已实现 `GET /api/v1/auth/me/tenants`。请求无查询参数和请求�
 
 页面默认选中列表中的第一家企业，将列表项的 `tenantId` 原样用作选择器的值，构造角色查询路径时使用 `encodeURIComponent(tenantId)`。现有 `/members/me` 继续返回数值型 `tenantId`，页面只读取其 `role` 字段，并沿用发起这次请求的字符串 ID 标识目标企业。切换时清除旧角色并取消上次请求。列表或角色查询返回 `401` 时回到登录页并清除用户、企业选择和角色。角色查询返回 `403` 时显示权限提示并保留登录态。 [前端实现](../frontend/src/TenantWorkspace.tsx) · [现有角色查询契约](#角色查询接口) · [ID 精度验证](PROGRESS.md#day-8--企业-id-契约)
 
+## 创建企业接口
+
+`POST /api/v1/tenants` 使用已登录会话和 `GET /api/v1/auth/csrf` 获取的 CSRF 请求头。请求体使用 JSON，仅绑定 `code` 和 `displayName` 两个必填字符串。服务端从可信认证主体取得创建人 ID。请求体或请求头中的用户 ID 和角色不参与创建。
+
+- `code` 去掉首尾空白后为 1 至 64 个字符。可包含 ASCII 字母和数字，允许单个连字符分隔非空段，例如 `company-a`。服务端写入前统一转为小写。
+- `displayName` 去掉首尾空白后为 1 至 128 个 Unicode 码点。保留大小写和中间空白。
+- Service 在同一事务中插入 `tenant` 和创建人的 `tenant_member`，并固定赋予 `ADMIN`。管理员写入失败时回滚企业记录。`tenant.uk_tenant_code` 唯一约束处理重复和并发创建，其他数据库异常按服务器错误处理。 [事务服务](../src/main/java/com/cloudopshub/tenant/service/TenantService.java)
+
+示例请求为 `{"code":" Company-A ","displayName":" 甲公司 "}`。成功及下列业务错误响应使用 JSON，并设置 `Cache-Control: no-store`。错误体使用 `code` 和 `message`。
+
+| 状态 | 响应或触发条件 |
+| --- | --- |
+| `201` | `{"tenantId":"101","code":"company-a","displayName":"甲公司"}`。`tenantId` 为十进制字符串，可直接用作所属企业列表的选择器值。 |
+| `400 INVALID_TENANT_INPUT` | 缺少请求体、JSON 无法解析、字段缺失、字段类型错误或字段不符合上述规则。 |
+| `401 AUTHENTICATION_REQUIRED` | 请求通过 CSRF 检查，但会话中无可信平台身份。 |
+| `403 CSRF_INVALID` | 缺少有效 CSRF Token。Spring Security 在认证和参数校验前执行此检查，因此未登录且未带 Token 的请求同样返回此错误。 |
+| `409 TENANT_CODE_CONFLICT` | 规范化后的编码触发 `uk_tenant_code` 唯一约束。 |
+| `415 UNSUPPORTED_MEDIA_TYPE` | 请求体媒体类型不支持。 |
+
 ## 目标架构
 
 在单个 Maven 模块内按业务领域组织 `com.cloudopshub`。以下是规划中的包和职责。

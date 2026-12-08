@@ -1,5 +1,6 @@
 export type CurrentUser = { userId: number; username: string }
 export type MyTenant = { tenantId: string; code: string; displayName: string }
+export type CreateTenantInput = { code: string; displayName: string }
 export type TenantRole = 'ADMIN' | 'MEMBER'
 
 type CsrfToken = { headerName: string; token: string }
@@ -23,8 +24,8 @@ async function apiRequest(path: string, options: RequestInit = {}) {
   return response
 }
 
-async function csrfHeaders() {
-  const response = await apiRequest('/auth/csrf')
+async function csrfHeaders(signal?: AbortSignal) {
+  const response = await apiRequest('/auth/csrf', { signal })
   const { headerName, token }: CsrfToken = await response.json()
   return { [headerName]: token }
 }
@@ -43,6 +44,20 @@ export async function readMyTenants(signal: AbortSignal): Promise<MyTenant[]> {
   const response = await apiRequest('/auth/me/tenants', { signal })
   const { items }: { items: MyTenant[] } = await response.json()
   return items
+}
+
+export async function createTenant({ code, displayName }: CreateTenantInput, signal: AbortSignal): Promise<MyTenant> {
+  const response = await apiRequest('/tenants', {
+    method: 'POST',
+    signal,
+    headers: { 'Content-Type': 'application/json', ...await csrfHeaders(signal) },
+    body: JSON.stringify({ code, displayName }),
+  })
+  const created: MyTenant = await response.json()
+  if (response.status !== 201 || typeof created.tenantId !== 'string' || !/^[1-9][0-9]*$/.test(created.tenantId)) {
+    throw new Error('Unexpected tenant creation response')
+  }
+  return created
 }
 
 export async function readTenantRole(tenantId: string, signal: AbortSignal): Promise<TenantRole> {
