@@ -4,20 +4,24 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
+import com.cloudopshub.identity.service.PlatformUserService;
 import com.cloudopshub.tenant.entity.Tenant;
 import com.cloudopshub.tenant.entity.TenantMember;
 import com.cloudopshub.tenant.entity.TenantRole;
 import com.cloudopshub.tenant.mapper.TenantMemberMapper;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class TenantMemberService {
 
 	private final TenantMemberMapper tenantMemberMapper;
+	private final PlatformUserService platformUserService;
 
-	public TenantMemberService(TenantMemberMapper tenantMemberMapper) {
+	public TenantMemberService(TenantMemberMapper tenantMemberMapper, PlatformUserService platformUserService) {
 		this.tenantMemberMapper = tenantMemberMapper;
+		this.platformUserService = platformUserService;
 	}
 
 	public List<Tenant> findTenantsForUser(long callerUserId) {
@@ -34,6 +38,16 @@ public class TenantMemberService {
 				.getRole();
 	}
 
+	@Transactional
+	public AddedMember addExistingUser(long tenantId, long callerUserId, String username) {
+		if (findMember(tenantId, callerUserId).map(TenantMember::getRole).orElse(null) != TenantRole.ADMIN) {
+			throw new TenantAdminRequiredException();
+		}
+		var target = platformUserService.findByUsername(username).orElseThrow(TargetPlatformUserNotFoundException::new);
+		TenantMember member = addMember(tenantId, target.userId(), TenantRole.MEMBER);
+		return new AddedMember(target.username(), member.getRole());
+	}
+
 	public TenantMember addMember(long tenantId, long userId, TenantRole role) {
 		TenantMember member = new TenantMember();
 		member.setTenantId(tenantId);
@@ -45,5 +59,8 @@ public class TenantMemberService {
 			throw new TenantMemberAlreadyExistsException(tenantId, userId, exception);
 		}
 		return member;
+	}
+
+	public record AddedMember(String username, TenantRole role) {
 	}
 }

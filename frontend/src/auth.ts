@@ -2,6 +2,7 @@ export type CurrentUser = { userId: number; username: string }
 export type MyTenant = { tenantId: string; code: string; displayName: string }
 export type CreateTenantInput = { code: string; displayName: string }
 export type TenantRole = 'ADMIN' | 'MEMBER'
+type AddedTenantMember = { tenantId: string; username: string; role: 'MEMBER' }
 
 type CsrfToken = { headerName: string; token: string }
 
@@ -65,6 +66,20 @@ export async function readTenantRole(tenantId: string, signal: AbortSignal): Pro
   const { role } = await response.json()
   if (role !== 'ADMIN' && role !== 'MEMBER') throw new Error('Unexpected tenant role')
   return role
+}
+
+export async function addTenantMember(tenantId: string, username: string, signal: AbortSignal): Promise<AddedTenantMember> {
+  const response = await apiRequest(`/tenants/${encodeURIComponent(tenantId)}/members`, {
+    method: 'POST',
+    signal,
+    headers: { 'Content-Type': 'application/json', ...await csrfHeaders(signal) },
+    body: JSON.stringify({ username }),
+  })
+  const member: AddedTenantMember = await response.json()
+  if (response.status !== 201 || member?.tenantId !== tenantId || typeof member.username !== 'string' || member.role !== 'MEMBER') {
+    throw new Error('Unexpected tenant member response')
+  }
+  return member
 }
 
 export async function signIn(username: string, password: string): Promise<CurrentUser> {

@@ -1,11 +1,15 @@
 package com.cloudopshub.tenant;
 
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -22,8 +26,15 @@ import com.cloudopshub.tenant.entity.Tenant;
 import com.cloudopshub.tenant.entity.TenantMember;
 import com.cloudopshub.tenant.entity.TenantRole;
 import com.cloudopshub.tenant.mapper.TenantMapper;
+import com.cloudopshub.tenant.mapper.TenantMemberMapper;
 import com.cloudopshub.tenant.service.TenantMemberAlreadyExistsException;
 import com.cloudopshub.tenant.service.TenantMemberService;
+import org.apache.ibatis.executor.Executor;
+import org.apache.ibatis.mapping.MappedStatement;
+import org.apache.ibatis.plugin.Interceptor;
+import org.apache.ibatis.plugin.Intercepts;
+import org.apache.ibatis.plugin.Invocation;
+import org.apache.ibatis.plugin.Signature;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -31,6 +42,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
@@ -40,6 +54,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -48,6 +63,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @EnabledIfSystemProperty(named = "cloudops.mysql.integration", matches = "true")
 @ActiveProfiles("mysql-it")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
+@Import(TenantMemberIntegrationTest.InsertBarrierConfiguration.class)
 @Transactional
 class TenantMemberIntegrationTest {
 
@@ -57,16 +73,18 @@ class TenantMemberIntegrationTest {
 	private final TenantMemberService tenantMemberService;
 	private final JdbcTemplate jdbcTemplate;
 	private final TransactionTemplate independentTransaction;
+	private final MemberInsertInterceptor memberInsertInterceptor;
 
 	@Autowired
 	TenantMemberIntegrationTest(TenantMapper tenantMapper, PlatformUserMapper platformUserMapper,
 			PlatformUserService platformUserService, TenantMemberService tenantMemberService, JdbcTemplate jdbcTemplate,
-			PlatformTransactionManager transactionManager) {
+			PlatformTransactionManager transactionManager, MemberInsertInterceptor memberInsertInterceptor) {
 		this.tenantMapper = tenantMapper;
 		this.platformUserMapper = platformUserMapper;
 		this.platformUserService = platformUserService;
 		this.tenantMemberService = tenantMemberService;
 		this.jdbcTemplate = jdbcTemplate;
+		this.memberInsertInterceptor = memberInsertInterceptor;
 		this.independentTransaction = new TransactionTemplate(transactionManager);
 		this.independentTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
 		this.independentTransaction.setTimeout(30);
@@ -137,6 +155,57 @@ class TenantMemberIntegrationTest {
 						parents.tenantId(), parents.userId());
 				platformUserMapper.deleteById(parents.userId());
 				tenantMapper.deleteById(parents.tenantId());
+			});
+		}
+	}
+
+	@Test
+	@Transactional(propagation = Propagation.NOT_SUPPORTED)
+	void concurrentAdminAdditionsCreateOneMemberAndPreserveTheExistingAdmin() throws Exception {
+		AdminAddition setup = independentTransaction.execute(status -> {
+			long tenantId = createTenant("Admin addition tenant");
+			var admin = platformUserService.createUser("admin-" + UUID.randomUUID());
+			var target = platformUserService.createUser("target-" + UUID.randomUUID());
+			long adminMembershipId = tenantMemberService.addMember(tenantId, admin.getId(), TenantRole.ADMIN).getId();
+			return new AdminAddition(tenantId, admin.getId(), admin.getUsername(), adminMembershipId,
+					target.getId(), target.getUsername());
+		});
+
+		InsertGate gate = new InsertGate(setup.tenantId(), setup.targetId());
+		try {
+			memberInsertInterceptor.gate = gate;
+			ExecutorService workers = Executors.newFixedThreadPool(2);
+			try {
+				Future<TenantMemberService.AddedMember> first = workers.submit(() -> tenantMemberService.addExistingUser(
+						setup.tenantId(), setup.adminId(), setup.targetUsername()));
+				Future<TenantMemberService.AddedMember> second = workers.submit(() -> tenantMemberService.addExistingUser(
+						setup.tenantId(), setup.adminId(), setup.targetUsername()));
+				assertThat(Stream.of(awaitJoin(first), awaitJoin(second)).flatMap(Optional::stream).toList())
+						.containsExactly(new TenantMemberService.AddedMember(setup.targetUsername(), TenantRole.MEMBER));
+				assertThat(gate.connections).as("transactions that reached the member insert").hasSize(2);
+			} finally {
+				workers.shutdownNow();
+				assertThat(workers.awaitTermination(10, TimeUnit.SECONDS)).as("membership worker termination").isTrue();
+			}
+
+			assertThatThrownBy(() -> tenantMemberService.addExistingUser(setup.tenantId(), setup.adminId(), setup.adminUsername()))
+					.isInstanceOf(TenantMemberAlreadyExistsException.class);
+			independentTransaction.executeWithoutResult(status -> {
+				assertThat(countMemberships(setup.tenantId(), setup.targetId())).isEqualTo(1);
+				assertThat(tenantMemberService.requireMemberRole(setup.tenantId(), setup.targetId())).isEqualTo(TenantRole.MEMBER);
+				assertThat(tenantMemberService.findMember(setup.tenantId(), setup.adminId())).hasValueSatisfying(admin -> {
+					assertThat(admin.getId()).isEqualTo(setup.adminMembershipId());
+					assertThat(admin.getRole()).isEqualTo(TenantRole.ADMIN);
+				});
+			});
+		} finally {
+			memberInsertInterceptor.gate = null;
+			independentTransaction.executeWithoutResult(status -> {
+				jdbcTemplate.update("DELETE FROM tenant_member WHERE tenant_id = ? AND user_id IN (?, ?)",
+						setup.tenantId(), setup.adminId(), setup.targetId());
+				platformUserMapper.deleteById(setup.targetId());
+				platformUserMapper.deleteById(setup.adminId());
+				tenantMapper.deleteById(setup.tenantId());
 			});
 		}
 	}
@@ -221,21 +290,25 @@ class TenantMemberIntegrationTest {
 
 	private TenantMember joinAtBarrier(MemberParents parents, TenantRole role, CyclicBarrier readyToInsert) {
 		return independentTransaction.execute(status -> {
-			try {
-				readyToInsert.await(10, TimeUnit.SECONDS);
-			} catch (InterruptedException exception) {
-				Thread.currentThread().interrupt();
-				throw new IllegalStateException("Membership worker was interrupted", exception);
-			} catch (BrokenBarrierException | TimeoutException exception) {
-				throw new IllegalStateException("Membership workers did not reach the insert barrier", exception);
-			}
+			awaitStart(readyToInsert);
 			TenantMember joined = tenantMemberService.addMember(parents.tenantId(), parents.userId(), role);
 			assertThat(joined.getRole()).isEqualTo(role);
 			return joined;
 		});
 	}
 
-	private static Optional<TenantMember> awaitJoin(Future<TenantMember> join)
+	private static void awaitStart(CyclicBarrier ready) {
+		try {
+			ready.await(10, TimeUnit.SECONDS);
+		} catch (InterruptedException exception) {
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("Membership worker was interrupted", exception);
+		} catch (BrokenBarrierException | TimeoutException exception) {
+			throw new IllegalStateException("Membership workers did not reach the start barrier", exception);
+		}
+	}
+
+	private static <T> Optional<T> awaitJoin(Future<T> join)
 			throws InterruptedException, ExecutionException, TimeoutException {
 		try {
 			return Optional.of(join.get(35, TimeUnit.SECONDS));
@@ -270,5 +343,54 @@ class TenantMemberIntegrationTest {
 	}
 
 	private record MemberParents(long tenantId, long userId) {
+	}
+
+	private record AdminAddition(long tenantId, long adminId, String adminUsername, long adminMembershipId,
+			long targetId, String targetUsername) {
+	}
+
+	@TestConfiguration(proxyBeanMethods = false)
+	static class InsertBarrierConfiguration {
+		@Bean
+		MemberInsertInterceptor memberInsertInterceptor() {
+			return new MemberInsertInterceptor();
+		}
+	}
+
+	@Intercepts(@Signature(type = Executor.class, method = "update", args = {MappedStatement.class, Object.class}))
+	static final class MemberInsertInterceptor implements Interceptor {
+		private static final String INSERT = TenantMemberMapper.class.getName() + ".insert";
+		private volatile InsertGate gate;
+
+		@Override
+		public Object intercept(Invocation invocation) throws Throwable {
+			InsertGate activeGate = gate;
+			var statement = (MappedStatement) invocation.getArgs()[0];
+			if (activeGate != null && INSERT.equals(statement.getId())
+					&& invocation.getArgs()[1] instanceof TenantMember member && activeGate.matches(member)) {
+				assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
+				Connection connection = ((Executor) invocation.getTarget()).getTransaction().getConnection();
+				assertThat(activeGate.connections.add(connection)).as("independent transaction connection").isTrue();
+				awaitStart(activeGate.barrier);
+			}
+			return invocation.proceed();
+		}
+	}
+
+	private static final class InsertGate {
+		private final long tenantId;
+		private final long userId;
+		private final Set<Connection> connections = ConcurrentHashMap.newKeySet();
+		private final CyclicBarrier barrier = new CyclicBarrier(2);
+
+		private InsertGate(long tenantId, long userId) {
+			this.tenantId = tenantId;
+			this.userId = userId;
+		}
+
+		private boolean matches(TenantMember member) {
+			return Objects.equals(member.getTenantId(), tenantId) && Objects.equals(member.getUserId(), userId)
+					&& member.getRole() == TenantRole.MEMBER;
+		}
 	}
 }

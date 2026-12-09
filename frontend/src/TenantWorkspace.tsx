@@ -2,11 +2,12 @@ import { Building2, Cloud, ShieldCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AuthApiError, readMyTenants, readTenantRole } from './auth'
 import type { MyTenant, TenantRole } from './auth'
+import { AddTenantMemberForm } from './AddTenantMemberForm'
 import { CreateTenantForm } from './CreateTenantForm'
 
 type TenantListState = { status: 'loading' | 'failed'; createdTenantId?: string }
   | { status: 'ready'; items: MyTenant[]; selectedTenantId?: string }
-type RoleState = { status: 'loading' | 'failed' | 'forbidden' } | { status: 'ready'; role: TenantRole }
+type RoleState = { status: 'loading' | 'failed' | 'forbidden' | 'adminDenied' } | { status: 'ready'; role: TenantRole }
 
 export function TenantWorkspace({ onSessionExpired }: { onSessionExpired: () => void }) {
   const [tenants, setTenants] = useState<TenantListState>({ status: 'loading' })
@@ -64,7 +65,7 @@ export function TenantWorkspace({ onSessionExpired }: { onSessionExpired: () => 
                 </select>
               </div>
             </div>
-            <TenantRolePanel key={activeTenant.tenantId} tenantId={activeTenant.tenantId} onSessionExpired={onSessionExpired} />
+            <TenantAccessPanel key={activeTenant.tenantId} tenantId={activeTenant.tenantId} onSessionExpired={onSessionExpired} />
           </section>
           <section className="resource-panel" aria-labelledby="tenant-resource-title">
             <div className="resource-heading">
@@ -97,7 +98,7 @@ export function TenantWorkspace({ onSessionExpired }: { onSessionExpired: () => 
   )
 }
 
-function TenantRolePanel({ tenantId, onSessionExpired }: { tenantId: string; onSessionExpired: () => void }) {
+function TenantAccessPanel({ tenantId, onSessionExpired }: { tenantId: string; onSessionExpired: () => void }) {
   const [state, setState] = useState<RoleState>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
 
@@ -117,30 +118,36 @@ function TenantRolePanel({ tenantId, onSessionExpired }: { tenantId: string; onS
   }, [attempt, onSessionExpired, tenantId])
 
   return (
-    <div className="context-item">
-      <span className="context-icon" aria-hidden="true"><ShieldCheck size={22} /></span>
-      <div className="context-content">
-        <p className="context-label">当前角色</p>
-        <div className="role" aria-live="polite">
-          {state.status === 'loading' && <span>正在查询角色…</span>}
-          {state.status === 'ready' && (
-            <>
-              <strong>{state.role === 'ADMIN' ? '管理员' : '普通成员'}</strong>
-              <span className="role-badge">{state.role}</span>
-            </>
-          )}
-          {state.status === 'forbidden' && <span>你无权访问此企业。</span>}
-          {state.status === 'failed' && (
-            <>
-              <span>无法查询角色。</span>
-              <button className="session-button" type="button" onClick={() => {
-                setState({ status: 'loading' })
-                setAttempt((value) => value + 1)
-              }}>重试角色查询</button>
-            </>
-          )}
+    <>
+      <div className="context-item">
+        <span className="context-icon" aria-hidden="true"><ShieldCheck size={22} /></span>
+        <div className="context-content">
+          <p className="context-label">当前角色</p>
+          <div className="role" aria-live="polite">
+            {state.status === 'loading' && <span>正在查询角色…</span>}
+            {state.status === 'ready' && (
+              <>
+                <strong>{state.role === 'ADMIN' ? '管理员' : '普通成员'}</strong>
+                <span className="role-badge">{state.role}</span>
+              </>
+            )}
+            {state.status === 'forbidden' && <span>你无权访问此企业。</span>}
+            {(state.status === 'failed' || state.status === 'adminDenied') && (
+              <>
+                <span>{state.status === 'adminDenied' ? '你当前没有此企业的管理员权限。' : '无法查询角色。'}</span>
+                <button className="session-button" type="button" onClick={() => {
+                  setState({ status: 'loading' })
+                  setAttempt((value) => value + 1)
+                }}>重试角色查询</button>
+              </>
+            )}
+          </div>
         </div>
       </div>
-    </div>
+      {state.status === 'ready' && state.role === 'ADMIN' && (
+        <AddTenantMemberForm tenantId={tenantId} onSessionExpired={onSessionExpired}
+          onAdminDenied={() => setState({ status: 'adminDenied' })} />
+      )}
+    </>
   )
 }

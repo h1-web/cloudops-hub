@@ -134,6 +134,25 @@ Day 8 已实现 `GET /api/v1/auth/me/tenants`。请求无查询参数和请求�
 | `409 TENANT_CODE_CONFLICT` | 规范化后的编码触发 `uk_tenant_code` 唯一约束。 |
 | `415 UNSUPPORTED_MEDIA_TYPE` | 请求体媒体类型不支持。 |
 
+## 添加已有企业成员接口
+
+`POST /api/v1/tenants/{tenantId}/members` 使用已登录会话和 `GET /api/v1/auth/csrf` 返回的 CSRF 请求头。`tenantId` 采用与角色查询接口相同的正整数路径格式。JSON 请求体为 `{"username":" Xiaomei "}`。平台用户名去掉首尾 Unicode 空白并转为小写，规范化后须有 1 至 64 个 Unicode 码点。身份领域按规范化后的完整用户名作等值查询，并校验返回名称与规范化名称相同。
+
+服务端从可信会话取得调用方 ID，在同一事务内先检查其在目标企业的角色，再查找目标用户并插入 `MEMBER` 记录。请求中的 `userId` 和 `role` 不参与授权、用户定位或角色赋值。并发或重复插入由 `(tenant_id, user_id)` 联合唯一约束拒绝，已有成员的角色保持原值。 [成员服务](../src/main/java/com/cloudopshub/tenant/service/TenantMemberService.java)
+
+成功及下列业务错误响应设置 `Cache-Control: no-store`，错误体包含 `code` 和 `message`。
+
+| 状态 | 响应或触发条件 |
+| --- | --- |
+| `201` | `{"tenantId":"101","username":"xiaomei","role":"MEMBER"}`。`tenantId` 为十进制字符串。 |
+| `400 INVALID_TENANT_ID` | 路径中的企业 ID 无效。 |
+| `400 INVALID_TENANT_MEMBER_INPUT` | JSON 不可读，或 `username` 缺失、类型不符、规范化后为空或超长。 |
+| `401 AUTHENTICATION_REQUIRED` | 通过 CSRF 检查，但会话没有可信平台身份。 |
+| `403 CSRF_INVALID` | 缺少有效 CSRF Token。 |
+| `403 TENANT_ADMIN_REQUIRED` | 调用方在目标企业没有 `ADMIN` 角色，包括目标企业不存在。 |
+| `404 PLATFORM_USER_NOT_FOUND` | 已通过目标企业管理员校验，目标用户名不存在。 |
+| `409 TENANT_MEMBER_ALREADY_EXISTS` | 目标用户已经是该企业成员，已有记录保持原角色。 |
+
 ## 目标架构
 
 在单个 Maven 模块内按业务领域组织 `com.cloudopshub`。以下是规划中的包和职责。

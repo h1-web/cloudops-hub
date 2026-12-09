@@ -3,6 +3,7 @@ package com.cloudopshub.tenant.controller;
 import java.sql.SQLException;
 import java.util.stream.Stream;
 
+import com.cloudopshub.identity.service.PlatformUserService;
 import com.cloudopshub.identity.security.ApiSecurityConfiguration;
 import com.cloudopshub.identity.security.PasswordHashConfiguration;
 import com.cloudopshub.identity.security.PlatformUserDetails;
@@ -64,6 +65,8 @@ class TenantControllerTest {
 	private TenantMemberMapper tenantMemberMapper;
 	@MockitoBean
 	private UserDetailsService userDetailsService;
+	@MockitoBean
+	private PlatformUserService platformUserService;
 
 	@Autowired
 	TenantControllerTest(MockMvc mockMvc) {

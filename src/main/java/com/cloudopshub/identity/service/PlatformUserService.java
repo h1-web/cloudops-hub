@@ -1,6 +1,7 @@
 package com.cloudopshub.identity.service;
 
 import java.util.Locale;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 import com.cloudopshub.identity.entity.PlatformUser;
@@ -30,10 +31,20 @@ public class PlatformUserService {
 		return user;
 	}
 
-	static String normalizeUsername(String username) {
+	public Optional<UserIdentity> findByUsername(String username) {
+		String normalizedUsername = normalizeUsername(username);
+		return Optional.ofNullable(platformUserMapper.selectByUsername(normalizedUsername))
+				.filter(user -> normalizedUsername.equals(user.getUsername()))
+				.map(user -> new UserIdentity(user.getId(), user.getUsername()));
+	}
+
+	public static String normalizeUsername(String username) {
 		if (username == null) {
 			return "";
 		}
 		return EDGE_WHITESPACE.matcher(username).replaceAll("").toLowerCase(Locale.ROOT);
+	}
+
+	public record UserIdentity(long userId, String username) {
 	}
 }
