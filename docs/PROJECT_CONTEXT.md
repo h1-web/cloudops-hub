@@ -10,11 +10,11 @@ CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理后端�
 
 | 产品范围 | 核心场景与验收条件 |
 | --- | --- |
-| 当前已实现 | 建立平台用户、企业租户和成员关系。用户名全局唯一，同一用户在同一租户最多一条成员记录。浏览器支持真实账号登录、刷新恢复会话和退出。工作台显示当前用户所属企业，切换后查询本人在目标租户的角色。未加入的租户返回 403，缺少可信身份返回 401，可信身份下非法租户 ID 返回 400。 |
-| 路线图已规划 | 下一步验收 Day 8 的所属企业列表、企业切换和会话过期处理。后续交付企业成员管理、云账号接入、资源清单、同步与审计。按路线图验证租户隔离、凭据保护、同步幂等以及关键操作可追溯。 |
-| 尚未确定 | 成员邀请和角色管理的具体流程、首个云厂商与首批资源类型均待确认。订单、计费、AI 助手是否纳入产品以及优先级也待确认。 |
+| 当前已实现 | 已验收真实登录、会话恢复、退出、所属企业列表和角色切换。Day 9 已验收创建企业时同事务写入首位管理员。Day 10 已验收管理员按用户名添加已有用户、重复冲突和越权零写入。平台用户名全局唯一，同一用户在同一企业最多有一条成员记录。 |
+| 路线图已规划 | Day 11 已确认 `MOCK` 云账号和 `VM_INSTANCE` 资源清单设计。Day 12 开始实现云账号登记与列表，后续实现模拟导入、资源查询、同步和审计。 |
+| 尚未确定 | 成员邀请和角色修改流程、真实厂商与账号所有权验证、后端凭据引用及资源下线规则留到相应阶段。订单、计费、AI 助手是否纳入产品以及优先级仍待确认。 |
 
-第一周验收覆盖成员模型、受控身份下的角色查询及设计文档。Day 7 使用隔离演示账号通过真实浏览器验收，并在 MySQL 测试库验证了已认证身份的租户查询。 [路线图](ROADMAP.md) · [第一周验收](PROGRESS.md#第一周交付验收) · [Day 7 浏览器验收](PROGRESS.md#day-7-前端会话联调)
+第一周验收覆盖成员模型、受控身份下的角色查询及设计文档。身份与租户阶段已完成真实登录、企业切换、企业创建和添加已有成员的验收。 [路线图](ROADMAP.md) · [第一周验收](PROGRESS.md#第一周交付验收) · [Day 9 验收](PROGRESS.md#day-9--创建企业与首位管理员) · [Day 10 验收](PROGRESS.md#day-10--管理员添加已有企业成员)
 
 ## 技术与实现基线
 
@@ -28,7 +28,7 @@ CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理后端�
 
 ## 当前架构
 
-当前实现是一个 Maven 模块内的 Spring Boot 单体。实际落地的领域代码在 `identity` 和 `tenant`。`identity` 持有平台用户和调用方身份类型，`tenant` 持有企业租户、成员关系和角色自查接口。MyBatis-Plus 负责持久化访问，Flyway 管理 MySQL 表结构。
+当前实现是一个 Maven 模块内的 Spring Boot 单体。实际落地的领域代码在 `identity` 和 `tenant`。`identity` 持有平台用户和调用方身份类型。`tenant` 负责所属企业列表、角色自查、创建企业与首位管理员，以及管理员添加已有成员。MyBatis-Plus 负责持久化访问，Flyway 管理 MySQL 表结构。
 
 以小林的用户 ID 为 `1001`、甲公司为 `101`、乙公司为 `102` 为例。
 
@@ -152,6 +152,108 @@ Day 8 已实现 `GET /api/v1/auth/me/tenants`。请求无查询参数和请求�
 | `403 TENANT_ADMIN_REQUIRED` | 调用方在目标企业没有 `ADMIN` 角色，包括目标企业不存在。 |
 | `404 PLATFORM_USER_NOT_FOUND` | 已通过目标企业管理员校验，目标用户名不存在。 |
 | `409 TENANT_MEMBER_ALREADY_EXISTS` | 目标用户已经是该企业成员，已有记录保持原角色。 |
+
+## 云账号与资源清单设计
+
+Day 11 已确认首版使用模拟云厂商 `MOCK` 和单一资源类型 `VM_INSTANCE`。一个企业可登记多个云账号，每个账号只归属一个企业。每台模拟云主机关联一个账号，并归属同一企业。`cloudaccount` 负责账号登记和厂商适配，`inventory` 负责资源导入与查询。跨领域调用沿用公开服务接口。当前资源区是占位页面，接口与数据表从 Day 12 起实施。 [Day 11 记录](PROGRESS.md#day-11--云账号与资源清单设计)
+
+### 范围与权限
+
+| 操作 | 目标企业 `ADMIN` | 目标企业 `MEMBER` |
+| --- | --- | --- |
+| 登记模拟云账号 | 允许 | `403 TENANT_ADMIN_REQUIRED` |
+| 查看账号及非敏感元数据 | 允许 | 允许 |
+| 查询、筛选和分页查看云主机 | 允许 | 允许 |
+| 从工作台更新或删除账号、操作主机、触发导入 | 首版未开放 | 首版未开放 |
+
+模拟环境无需密钥，表和接口均不包含凭据字段。真实账号所有权验证及后端凭据引用留到真实厂商接入阶段。届时由后端保存并解析密钥管理服务的引用。引用与密钥均不进入浏览器响应、日志或审计记录。资源下线判定留到同步阶段。
+
+### 数据模型与租户约束
+
+两表采用 InnoDB，所有字段必填。内部 ID 使用有符号 `BIGINT`，主键自增。名称使用 `utf8mb4`。时间字段使用 `DATETIME(6)`，按 UTC 写入，API 输出 UTC ISO 8601 字符串。
+
+| 表 | 字段 | 主键、唯一键和外键 | 查询索引 |
+| --- | --- | --- | --- |
+| `cloud_account` | `id BIGINT`、`tenant_id BIGINT`、`provider VARCHAR(24)`、`external_account_id VARCHAR(128)`、`display_name VARCHAR(128)`、`created_at`、`updated_at` | 主键 `(id)`。业务唯一键 `(tenant_id, provider, external_account_id)`。显式唯一键 `(tenant_id, id)` 供下表引用。`tenant_id` 引用 `tenant(id)`，更新和删除受限 | `(tenant_id, id)` 同时支持所属企业账号列表 |
+| `cloud_resource` | `id BIGINT`、`tenant_id BIGINT`、`cloud_account_id BIGINT`、`resource_type VARCHAR(32)`、`region VARCHAR(64)`、`external_resource_id VARCHAR(128)`、`display_name VARCHAR(128)`、`status VARCHAR(24)`、`last_seen_at`、`created_at`、`updated_at` | 主键 `(id)`。业务唯一键 `(tenant_id, cloud_account_id, resource_type, region, external_resource_id)`。复合外键 `(tenant_id, cloud_account_id)` 引用 `cloud_account(tenant_id, id)`，更新和删除受限 | `(tenant_id, id)` 支持全企业分页，`(tenant_id, cloud_account_id, id)` 支持单账号分页。地区和状态在租户范围内过滤，Day 15 用查询计划核对是否追加索引 |
+
+- `provider` 只接受 `MOCK`，`resource_type` 仅为 `VM_INSTANCE`，`status` 为 `RUNNING`、`STOPPED` 或 `UNKNOWN`。区域使用 1 至 64 个小写 ASCII 字母、数字及分隔段的单个连字符。
+- 外部账号 ID 和外部资源 ID 均在各自入口去除首尾空白后校验，允许 1 至 128 个 ASCII 字母、数字、点、下划线和连字符。原始字母大小写保留，字段使用 `ascii_bin` 排序规则，`vm-A` 与 `vm-a` 是两个 ID。大小写规则适用于去重和精确匹配。
+- 例如乙公司账号的父键为 `(102, 502)`。如果一条甲公司资源误写成 `(tenant_id=101, cloud_account_id=502)`，相应父键不存在，数据库会拒绝写入。应用查询时仍按 `tenant_id` 限定范围，联表同时匹配租户和账号 ID。 [MySQL 8.0 外键约束](https://dev.mysql.com/doc/refman/8.0/en/create-table-foreign-keys.html)
+- 资源重复导入用完整业务唯一键去重，保留原行主键，只更新名称、状态、最近发现时间和更新时间。较旧的观测不覆盖较新的状态。本次缺失的资源保留。适配器读取在数据库事务外，批次入库由唯一约束裁决重复写入。 [MySQL 8.0 重复键更新](https://dev.mysql.com/doc/refman/8.0/en/insert-on-duplicate.html)
+
+### API 共用规则
+
+三个接口均使用同源登录会话。调用方取自可信认证主体，服务端先检查目标企业权限，再查询账号或资源。写入需要 `GET /api/v1/auth/csrf` 获取的 CSRF 请求头。响应设置 `Cache-Control: no-store`，错误体为 `{"code":"…","message":"…"}`。
+
+新接口的 `tenantId`、`cloudAccountId`、`resourceId` 和分页游标使用规范化的十进制字符串。路径和查询中的 ID 为不带前导零的 ASCII 正整数，范围为 `1` 至 `9223372036854775807`。浏览器使用企业选择器的字符串值构造路径。已有认证和角色自查接口沿用原有数字字段。 [所属企业列表契约](#所属企业列表契约) · [角色查询接口](#角色查询接口)
+
+账号列表和资源查询统一按各自的内部 `id DESC` 排序。`limit` 可选，默认 `20`，接受整数 `1` 至 `100`。首屏省略 `beforeId`，翻页把上一页 `nextCursor` 原样作为 `beforeId`，查询附加 `id < beforeId`。在应用租户、筛选和游标条件并排序后，最多读取 `limit + 1` 行，响应只包含前 `limit` 行。读到额外一行时，`nextCursor` 为**最后一条已返回记录**的字符串 ID。读到 `limit` 行或更少即为末页，`nextCursor` 为 `null`。空结果同样返回 `200`，响应为 `{"items":[],"nextCursor":null}`。切换企业或改变筛选条件后从首页查询。
+
+| 状态 | 错误码和触发条件 |
+| --- | --- |
+| `400` | `INVALID_TENANT_ID` 对应无效路径 ID。`INVALID_CLOUD_ACCOUNT_INPUT` 对应填报字段或请求体无效。`INVALID_QUERY_PARAMETERS` 对应账号筛选 ID、地区、状态、游标或 `limit` 无效。 |
+| `401` | `AUTHENTICATION_REQUIRED`，缺少可信会话。写请求通过 CSRF 检查后适用。 |
+| `403` | `CSRF_INVALID` 对应写请求缺少有效 Token。`TENANT_ADMIN_REQUIRED` 对应登记调用方缺少目标企业管理员权限。`TENANT_MEMBERSHIP_REQUIRED` 对应列表调用方缺少目标企业成员关系。 |
+| `404` | `CLOUD_ACCOUNT_NOT_FOUND`，已授权的资源查询指定的账号在目标企业范围内未找到。不存在的账号和另一企业的账号使用相同状态与错误体。 |
+| `409` | `CLOUD_ACCOUNT_ALREADY_EXISTS`，登记触发企业内账号业务唯一键，原账号保持原值。 |
+
+### 云账号登记与列表接口
+
+`POST /api/v1/tenants/{tenantId}/cloud-accounts` 仅允许目标企业管理员。请求为 JSON，包含 `provider`、`externalAccountId` 和 `displayName`。显示名去除首尾空白后为 1 至 128 个 Unicode 码点。企业 ID 来自路径，账号 ID 由数据库生成。
+
+`POST /api/v1/tenants/101/cloud-accounts` 请求示例
+
+```json
+{"provider":"MOCK","externalAccountId":"mock-acct-a","displayName":"甲公司演示账号"}
+```
+
+`201` 响应示例
+
+```json
+{"tenantId":"101","cloudAccountId":"501","provider":"MOCK","externalAccountId":"mock-acct-a","displayName":"甲公司演示账号","createdAt":"2026-12-09T02:00:00Z"}
+```
+
+`GET /api/v1/tenants/{tenantId}/cloud-accounts` 允许目标企业管理员和普通成员。查询参数为 `limit`、`beforeId`。`200` 响应的 `items` 每项与登记响应同结构，另有 `nextCursor`。例如 `GET /api/v1/tenants/101/cloud-accounts?limit=1` 查询只有一个账号的企业时，即使返回条数等于 `limit`，未读到额外一行也会返回末页。
+
+```json
+{"items":[{"tenantId":"101","cloudAccountId":"501","provider":"MOCK","externalAccountId":"mock-acct-a","displayName":"甲公司演示账号","createdAt":"2026-12-09T02:00:00Z"}],"nextCursor":null}
+```
+
+### 资源查询接口
+
+`GET /api/v1/tenants/{tenantId}/resources` 允许目标企业管理员和普通成员。可选条件为 `cloudAccountId`、`region`、`status`、`limit`、`beforeId`。账号、地区和状态按 AND 组合。指定账号时，在通过租户成员校验后按 `(tenant_id, id)` 校验账号归属。跨企业账号与不存在账号统一返回 `404` 和 `{"code":"CLOUD_ACCOUNT_NOT_FOUND","message":"云账号不存在"}`。格式有效的地区和状态筛选无匹配资源时返回空列表。
+
+`GET /api/v1/tenants/101/resources?cloudAccountId=501&limit=1` 的 `200` 首页示例
+
+```json
+{"items":[{"tenantId":"101","resourceId":"703","cloudAccountId":"501","accountDisplayName":"甲公司演示账号","resourceType":"VM_INSTANCE","externalResourceId":"vm-001","displayName":"甲-网关","region":"mock-cn-north","status":"RUNNING","lastSeenAt":"2026-12-09T02:10:00Z"}],"nextCursor":"703"}
+```
+
+`GET /api/v1/tenants/101/resources?cloudAccountId=501&limit=1&beforeId=703` 的 `200` 末页示例
+
+```json
+{"items":[{"tenantId":"101","resourceId":"701","cloudAccountId":"501","accountDisplayName":"甲公司演示账号","resourceType":"VM_INSTANCE","externalResourceId":"vm-002","displayName":"甲-批处理","region":"mock-cn-south","status":"STOPPED","lastSeenAt":"2026-12-09T02:10:00Z"}],"nextCursor":null}
+```
+
+### 工作台与验收样例
+
+保留现有企业选择器和当前角色区。云账号区显示名称、厂商和外部账号 ID，管理员可打开登记表单。资源清单显示主机名、实例标识、归属账号、地区、状态和最近发现时间，提供账号、地区、状态筛选和分页。切换企业后立刻清除旧列表、筛选、游标及反馈，取消旧请求并丢弃迟到响应。区分加载中、加载失败、企业暂无资源和筛选无结果。
+
+| 企业及演示账号角色 | 云账号样例 | 云主机样例 |
+| --- | --- | --- |
+| 甲 `101`，`cloudops-demo` 为 `ADMIN` | `501` · `mock-acct-a` · 甲公司演示账号 | `703` · 甲-网关 · `vm-001` · `mock-cn-north` · `RUNNING`；`701` · 甲-批处理 · `vm-002` · `mock-cn-south` · `STOPPED` |
+| 乙 `102`，`cloudops-demo` 为 `MEMBER` | `502` · `mock-acct-b` · 乙公司演示账号 | `704` · 乙-应用 · `vm-001` · `mock-cn-north` · `RUNNING`；`702` · 乙-归档 · `vm-003` · `mock-cn-north` · `STOPPED` |
+
+| 待验收场景 | 预期 |
+| --- | --- |
+| 管理员成功登记 | 甲公司管理员登记新账号返回 `201`，账号出现在甲公司列表中。 |
+| 重复登记 | 同一企业重复登记同厂商、同外部账号 ID 返回 `409`，原记录保持原样。 |
+| 普通成员无权登记 | 乙公司普通成员的工作台隐藏表单，带有效 CSRF 直接发送登记请求返回 `403 TENANT_ADMIN_REQUIRED`，查库无新增账号。 |
+| 切换企业数据隔离 | 甲、乙分别只看到本企业账号与资源。延迟返回的甲公司响应不会覆盖已切到乙公司的列表。 |
+| 跨企业账号筛选与关联 | 在甲按乙的 `502` 筛选，与按不存在的账号筛选得到相同 `404`。MySQL 同时拒绝将甲的资源关联到乙账号。 |
+| 重复导入 | 重复导入甲公司同账号同地区的 `vm-001` 仍只有一行，主键保持原值，新观测可更新状态。乙公司的同名资源独立保留。 |
+| 分页、筛选与 ID | `limit=1` 时甲公司资源依次返回 `703`、`701`，第二页游标为 `null`。验证多个筛选条件交集、超出分页上限的 `400`，以及相邻大整数 ID 和游标的字符串精度。 |
 
 ## 目标架构
 
