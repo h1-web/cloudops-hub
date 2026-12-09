@@ -11,20 +11,29 @@ import com.cloudopshub.tenant.mapper.TenantMapper;
 import com.cloudopshub.tenant.service.TenantMemberService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -46,17 +55,22 @@ class TenantMemberControllerIntegrationTest {
 	private final TenantMemberService tenantMemberService;
 	private final PlatformUserCredentialMapper credentialMapper;
 	private final PasswordEncoder passwordEncoder;
+	private final JdbcTemplate jdbc;
+	private final TransactionTemplate transactions;
 
 	@Autowired
 	TenantMemberControllerIntegrationTest(MockMvc mockMvc, TenantMapper tenantMapper,
 			PlatformUserService platformUserService, TenantMemberService tenantMemberService,
-			PlatformUserCredentialMapper credentialMapper, PasswordEncoder passwordEncoder) {
+			PlatformUserCredentialMapper credentialMapper, PasswordEncoder passwordEncoder, JdbcTemplate jdbc,
+			PlatformTransactionManager transactionManager) {
 		this.mockMvc = mockMvc;
 		this.tenantMapper = tenantMapper;
 		this.platformUserService = platformUserService;
 		this.tenantMemberService = tenantMemberService;
 		this.credentialMapper = credentialMapper;
 		this.passwordEncoder = passwordEncoder;
+		this.jdbc = jdbc;
+		this.transactions = new TransactionTemplate(transactionManager);
 	}
 
 	@Test
@@ -122,6 +136,58 @@ class TenantMemberControllerIntegrationTest {
 				.andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("INVALID_CREDENTIALS"));
 	}
 
+	@ParameterizedTest(name = "{0}")
+	@EnumSource(DeniedCaller.class)
+	@Transactional(propagation = Propagation.NOT_SUPPORTED)
+	void rejectsUnauthorizedMemberAdditionWithoutWritingToMySql(DeniedCaller scenario) throws Exception {
+		assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+		boolean callerBelongsToTarget = scenario == DeniedCaller.TARGET_COMPANY_MEMBER;
+		TenantRole callerRole = callerBelongsToTarget ? TenantRole.MEMBER : TenantRole.ADMIN;
+		String password = UUID.randomUUID().toString();
+		DeniedAddition fixture = transactions.execute(status -> {
+			long targetTenantId = createTenant("目标企业乙").getId();
+			long callerTenantId = callerBelongsToTarget ? targetTenantId : createTenant("调用方企业甲").getId();
+			var caller = platformUserService.createUser("denied-caller-" + UUID.randomUUID());
+			var target = platformUserService.createUser("denied-target-" + UUID.randomUUID());
+			assertThat(credentialMapper.insert(caller.getId(), passwordEncoder.encode(password))).isEqualTo(1);
+			tenantMemberService.addMember(callerTenantId, caller.getId(), callerRole);
+			return new DeniedAddition(targetTenantId, callerTenantId, caller.getId(), caller.getUsername(),
+					target.getId(), target.getUsername());
+		});
+
+		try {
+			assertThat(countMemberships(fixture.targetTenantId(), fixture.targetUserId())).isZero();
+			assertThat(countMemberships(fixture.targetTenantId(), fixture.callerId()))
+					.isEqualTo(callerBelongsToTarget ? 1 : 0);
+			MockHttpSession session = logIn(fixture.callerUsername(), password, fixture.callerId());
+			expectRole(session, fixture.callerTenantId(), callerRole);
+			var csrf = AuthTestRequests.fetchCsrf(mockMvc, session);
+			mockMvc.perform(post("/api/v1/tenants/{tenantId}/members", fixture.targetTenantId())
+					.session(csrf.session()).header(csrf.headerName(), csrf.token()).contentType(MediaType.APPLICATION_JSON)
+					.content("""
+							{"username":"%s"}
+							""".formatted(fixture.targetUsername())))
+					.andExpect(status().isForbidden())
+					.andExpect(jsonPath("$.code").value("TENANT_ADMIN_REQUIRED"));
+
+			assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+			assertThat(countMemberships(fixture.targetTenantId(), fixture.targetUserId())).isZero();
+		} finally {
+			transactions.executeWithoutResult(status -> {
+				jdbc.update("DELETE FROM tenant_member WHERE tenant_id IN (?, ?) AND user_id IN (?, ?)",
+						fixture.targetTenantId(), fixture.callerTenantId(), fixture.callerId(), fixture.targetUserId());
+				jdbc.update("DELETE FROM platform_user_credential WHERE user_id = ?", fixture.callerId());
+				jdbc.update("DELETE FROM platform_user WHERE id IN (?, ?)", fixture.callerId(), fixture.targetUserId());
+				jdbc.update("DELETE FROM tenant WHERE id IN (?, ?)", fixture.targetTenantId(), fixture.callerTenantId());
+			});
+		}
+	}
+
+	private long countMemberships(long tenantId, long userId) {
+		return jdbc.queryForObject("SELECT COUNT(*) FROM tenant_member WHERE tenant_id = ? AND user_id = ?",
+				Long.class, tenantId, userId);
+	}
+
 	private MockHttpSession logIn(String username, String password, long userId) throws Exception {
 		var csrf = AuthTestRequests.fetchCsrf(mockMvc, null);
 		return (MockHttpSession) mockMvc.perform(AuthTestRequests.loginRequest(csrf, username, password))
@@ -150,5 +216,14 @@ class TenantMemberControllerIntegrationTest {
 		tenant.setDisplayName(displayName);
 		assertThat(tenantMapper.insert(tenant)).isEqualTo(1);
 		return tenant;
+	}
+
+	private enum DeniedCaller {
+		TARGET_COMPANY_MEMBER,
+		ADMIN_OF_OTHER_COMPANY
+	}
+
+	private record DeniedAddition(long targetTenantId, long callerTenantId, long callerId, String callerUsername,
+			long targetUserId, String targetUsername) {
 	}
 }
