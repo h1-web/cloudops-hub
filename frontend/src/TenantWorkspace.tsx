@@ -1,9 +1,10 @@
-import { Building2, Cloud, ShieldCheck } from 'lucide-react'
+import { Building2, ShieldCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AuthApiError, readMyTenants, readTenantRole } from './auth'
 import type { MyTenant, TenantRole } from './auth'
 import { AddTenantMemberForm } from './AddTenantMemberForm'
 import { CloudAccountsPanel } from './CloudAccountsPanel'
+import { CloudResourcesPanel } from './CloudResourcesPanel'
 import { CreateTenantForm } from './CreateTenantForm'
 
 type TenantListState = { status: 'loading' | 'failed'; createdTenantId?: string }
@@ -68,15 +69,8 @@ export function TenantWorkspace({ onSessionExpired }: { onSessionExpired: () => 
             </div>
             <TenantAccessPanel key={activeTenant.tenantId} tenantId={activeTenant.tenantId} onSessionExpired={onSessionExpired} />
           </section>
-          <section className="resource-panel" aria-labelledby="tenant-resource-title">
-            <div className="resource-heading">
-              <h2 id="tenant-resource-title">资源清单</h2>
-            </div>
-            <div className="empty-state">
-              <span className="empty-icon" aria-hidden="true"><Cloud size={30} strokeWidth={1.7} /></span>
-              <p>云资源查询尚未接入。</p>
-            </div>
-          </section>
+          <CloudResourcesPanel key={activeTenant.tenantId} tenantId={activeTenant.tenantId}
+            onSessionExpired={onSessionExpired} />
         </>
       ) : (
         <section className="resource-panel" aria-label="所属企业">

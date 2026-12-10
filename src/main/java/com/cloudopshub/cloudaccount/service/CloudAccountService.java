@@ -4,7 +4,10 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Optional;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.AccountReference;
 import com.cloudopshub.cloudaccount.entity.CloudAccount;
 import com.cloudopshub.cloudaccount.mapper.CloudAccountMapper;
 import com.cloudopshub.common.persistence.MySqlDuplicateKey;
@@ -54,6 +57,16 @@ public class CloudAccountService {
 			return new AccountPage(rows, null);
 		}
 		return new AccountPage(rows.subList(0, limit), rows.get(limit - 1).getId());
+	}
+
+	/** Finds the adapter input by tenant and account ID after the caller has authorized the operation. */
+	public Optional<AccountReference> findAccountReference(long tenantId, long cloudAccountId) {
+		CloudAccount account = mapper.selectOne(Wrappers.<CloudAccount>lambdaQuery()
+				.select(CloudAccount::getProvider, CloudAccount::getExternalAccountId)
+				.eq(CloudAccount::getTenantId, tenantId)
+				.eq(CloudAccount::getId, cloudAccountId));
+		return Optional.ofNullable(account)
+				.map(row -> new AccountReference(row.getProvider(), row.getExternalAccountId()));
 	}
 
 	public record AccountPage(List<CloudAccount> items, Long nextId) {

@@ -13,6 +13,19 @@ export type CloudAccount = {
 type CloudAccountPage = { items: CloudAccount[]; nextCursor: string | null }
 type CloudAccountInput = { externalAccountId: string; displayName: string }
 type AddedTenantMember = { tenantId: string; username: string; role: 'MEMBER' }
+export type CloudResource = {
+  tenantId: string
+  resourceId: string
+  cloudAccountId: string
+  accountDisplayName: string
+  resourceType: 'VM_INSTANCE'
+  externalResourceId: string
+  displayName: string
+  region: string
+  status: 'RUNNING' | 'STOPPED' | 'UNKNOWN'
+  lastSeenAt: string
+}
+type CloudResourcePage = { items: CloudResource[]; nextCursor: string | null }
 
 type CsrfToken = { headerName: string; token: string }
 
@@ -111,6 +124,17 @@ export async function registerCloudAccount(tenantId: string, { externalAccountId
     body: JSON.stringify({ provider: 'MOCK', externalAccountId, displayName }),
   })
   if (response.status !== 201) throw new Error('Unexpected cloud account registration response')
+}
+
+export async function readCloudResources(tenantId: string, signal: AbortSignal): Promise<CloudResource[]> {
+  const response = await apiRequest(`/tenants/${encodeURIComponent(tenantId)}/resources`, { signal })
+  const page: CloudResourcePage = await response.json()
+  if (!Array.isArray(page?.items) || (page.nextCursor !== null && typeof page.nextCursor !== 'string')
+    || page.items.some((item) => item?.tenantId !== tenantId || typeof item.resourceId !== 'string'
+      || typeof item.cloudAccountId !== 'string' || !Number.isFinite(Date.parse(item.lastSeenAt)))) {
+    throw new Error('Unexpected cloud resource response')
+  }
+  return page.items
 }
 
 export async function signIn(username: string, password: string): Promise<CurrentUser> {

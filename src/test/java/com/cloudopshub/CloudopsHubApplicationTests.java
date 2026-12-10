@@ -3,6 +3,7 @@ package com.cloudopshub;
 import com.cloudopshub.cloudaccount.mapper.CloudAccountMapper;
 import com.cloudopshub.identity.mapper.PlatformUserMapper;
 import com.cloudopshub.identity.mapper.PlatformUserCredentialMapper;
+import com.cloudopshub.inventory.mapper.CloudResourceMapper;
 import com.cloudopshub.tenant.mapper.TenantMapper;
 import com.cloudopshub.tenant.mapper.TenantMemberMapper;
 import org.junit.jupiter.api.Test;
@@ -16,6 +17,9 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 class CloudopsHubApplicationTests {
 	@MockitoBean
 	private CloudAccountMapper cloudAccountMapper;
+
+	@MockitoBean
+	private CloudResourceMapper cloudResourceMapper;
 
 	@MockitoBean
 	private PlatformUserMapper platformUserMapper;

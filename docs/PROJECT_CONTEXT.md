@@ -10,8 +10,8 @@ CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理后端�
 
 | 产品范围 | 核心场景与验收条件 |
 | --- | --- |
-| 当前已实现 | 已验收真实登录、会话恢复、退出、所属企业列表和角色切换。Day 9 已验收创建企业时同事务写入首位管理员。Day 10 已验收管理员按用户名添加已有用户、重复冲突和越权零写入。Day 12 已验收 `MOCK` 云账号登记和租户内列表。平台用户名全局唯一，同一用户在同一企业最多有一条成员记录。 |
-| 路线图已规划 | Day 13 实现模拟云厂商适配器。`VM_INSTANCE` 资源清单仍待实现，后续交付模拟导入、资源查询、同步和审计。 |
+| 当前已实现 | 已验收真实登录、会话恢复、退出、所属企业列表和角色切换。Day 9 已验收创建企业时同事务写入首位管理员。Day 10 已验收管理员按用户名添加已有用户、重复冲突和越权零写入。Day 12 已验收 `MOCK` 云账号登记和租户内列表。Day 14 已验收 `VM_INSTANCE` 导入、查询 API 和工作台首屏。平台用户名全局唯一，同一用户在同一企业最多有一条成员记录。 |
+| 路线图已规划 | Day 15 接入并验收浏览器资源筛选和游标分页，后续交付资源同步和操作审计。 |
 | 尚未确定 | 成员邀请和角色修改流程、真实厂商与账号所有权验证、后端凭据引用及资源下线规则留到相应阶段。订单、计费、AI 助手是否纳入产品以及优先级仍待确认。 |
 
 第一周验收覆盖成员模型、受控身份下的角色查询及设计文档。身份与租户阶段已完成真实登录、企业切换、企业创建和添加已有成员的验收。 [路线图](ROADMAP.md) · [第一周验收](PROGRESS.md#第一周交付验收) · [Day 9 验收](PROGRESS.md#day-9--创建企业与首位管理员) · [Day 10 验收](PROGRESS.md#day-10--管理员添加已有企业成员)
@@ -22,13 +22,13 @@ CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理后端�
 | --- | --- |
 | 应用与构建 | [pom.xml](../pom.xml) 声明 Java 17、Spring Boot 4.0.10 和单 Maven 模块。Windows 构建入口为 [mvnw.cmd](../mvnw.cmd)。 |
 | Web | 已声明 Spring MVC、Jakarta Bean Validation 对应的 Spring Boot Starter 和 Actuator。主入口是 [CloudopsHubApplication.java](../src/main/java/com/cloudopshub/CloudopsHubApplication.java)。 |
-| 持久化 | 使用 MySQL Connector/J、MyBatis-Plus 和 Flyway。MySQL 8 测试库已验证 V1–V4，V4 新增模拟云账号表。 |
+| 持久化 | 使用 MySQL Connector/J、MyBatis-Plus 和 Flyway。MySQL 8 测试库已验证 V1–V5，V4 新增模拟云账号表，V5 新增资源表。 [V5 迁移](../src/main/resources/db/migration/V5__create_cloud_resource.sql) |
 | 安全与缓存 | 已实现 Spring Security 服务端会话、CSRF 和 Argon2id 凭据校验，隔离演示账号已通过本机浏览器验收。Redis 留待后续评估。 [决策记录](DECISIONS.md) |
 | 测试 | 有 [Spring 上下文冒烟测试](../src/test/java/com/cloudopshub/CloudopsHubApplicationTests.java)、[Web 层测试](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerTest.java)，以及通过 `mysql-it` 和显式开关启用的 [Web 到 MySQL 集成测试](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerIntegrationTest.java) 与数据层回归。 |
 
 ## 当前架构
 
-当前实现是一个 Maven 模块内的 Spring Boot 单体。已落地的领域为 `identity`、`tenant` 和 `cloudaccount`。`identity` 持有平台用户和调用方身份类型。`tenant` 负责所属企业列表、角色自查、创建企业与首位管理员，以及管理员添加已有成员。`cloudaccount` 负责模拟账号登记和租户内列表。MyBatis-Plus 负责持久化访问，Flyway 管理 MySQL 表结构。
+当前实现是一个 Maven 模块内的 Spring Boot 单体。已落地的领域为 `identity`、`tenant`、`cloudaccount` 和 `inventory`。`identity` 持有平台用户和调用方身份类型。`tenant` 负责所属企业列表、角色自查、创建企业与首位管理员，以及管理员添加已有成员。`cloudaccount` 负责模拟账号登记、租户内列表和厂商适配。`inventory` 负责内部资源导入和租户内资源查询。MyBatis-Plus 负责持久化访问，Flyway 管理 MySQL 表结构。
 
 以小林的用户 ID 为 `1001`、甲公司为 `101`、乙公司为 `102` 为例。
 
@@ -155,7 +155,7 @@ Day 8 已实现 `GET /api/v1/auth/me/tenants`。请求无查询参数和请求�
 
 ## 云账号与资源清单设计
 
-Day 11 已确认首版使用模拟云厂商 `MOCK` 和单一资源类型 `VM_INSTANCE`。一个企业可登记多个云账号，每个账号只归属一个企业。每台模拟云主机关联一个账号，并归属同一企业。`cloudaccount` 负责账号登记和厂商适配，`inventory` 负责资源导入与查询。跨领域调用沿用公开服务接口。Day 12 已验收 `cloud_account` 迁移、云账号登记与列表。`cloud_resource` 表和资源查询仍待实现，工作台资源区保留占位。Day 13 开始模拟云厂商适配器。 [Day 11 设计记录](PROGRESS.md#day-11--云账号与资源清单设计) · [Day 12 验收](PROGRESS.md#day-12--模拟云账号登记与列表)
+Day 11 已确认首版使用模拟云厂商 `MOCK` 和单一资源类型 `VM_INSTANCE`。一个企业可登记多个云账号，每个账号只归属一个企业。每台模拟云主机关联一个账号，并归属同一企业。`cloudaccount` 负责账号登记和厂商适配，`inventory` 负责资源导入与查询。跨领域调用沿用公开服务接口。Day 12 已验收 `cloud_account` 迁移、云账号登记与列表。Day 13 已实现模拟云厂商适配器。Day 14 已验收 V5 `cloud_resource`、重复导入、租户复合外键、资源查询 API 和工作台首屏。 [Day 11 设计记录](PROGRESS.md#day-11--云账号与资源清单设计) · [Day 12 验收](PROGRESS.md#day-12--模拟云账号登记与列表) · [Day 14 验收](PROGRESS.md#day-14--云资源入库与清单查询)
 
 ### 范围与权限
 
@@ -224,7 +224,7 @@ Day 11 已确认首版使用模拟云厂商 `MOCK` 和单一资源类型 `VM_INS
 
 ### 资源查询接口
 
-以下为待实现契约。
+Day 14 已实现并在隔离 MySQL 上验收资源查询 API，覆盖租户授权、跨企业账号统一 404、组合筛选、游标分页和空列表。 [Day 14 API 验收](PROGRESS.md#第二步--资源查询-api-已验收)
 
 `GET /api/v1/tenants/{tenantId}/resources` 允许目标企业管理员和普通成员。可选条件为 `cloudAccountId`、`region`、`status`、`limit`、`beforeId`。账号、地区和状态按 AND 组合。指定账号时，在通过租户成员校验后按 `(tenant_id, id)` 校验账号归属。跨企业账号与不存在账号统一返回 `404` 和 `{"code":"CLOUD_ACCOUNT_NOT_FOUND","message":"云账号不存在"}`。格式有效的地区和状态筛选无匹配资源时返回空列表。
 
@@ -242,22 +242,22 @@ Day 11 已确认首版使用模拟云厂商 `MOCK` 和单一资源类型 `VM_INS
 
 ### 工作台与验收样例
 
-保留现有企业选择器和当前角色区。云账号区显示名称、厂商和外部账号 ID，管理员可打开登记表单。资源清单显示主机名、实例标识、归属账号、地区、状态和最近发现时间，提供账号、地区、状态筛选和分页。切换企业后立刻清除旧列表、筛选、游标及反馈，取消旧请求并丢弃迟到响应。区分加载中、加载失败、企业暂无资源和筛选无结果。
+工作台保留企业选择器和当前角色区。云账号区显示名称、厂商和外部账号 ID，管理员可打开登记表单。Day 14 已验收只读资源清单首屏，显示主机名、实例标识、归属账号、地区、状态和 UTC 最近发现时间，覆盖加载中、失败重试、企业暂无资源。切换企业时清除旧列表、取消旧请求并丢弃迟到结果。Day 15 接入并验收账号、地区、状态筛选和游标分页，以及筛选无结果和切换企业时重置筛选与游标。 [Day 14 浏览器验收](PROGRESS.md#第三步--工作台资源清单已验收)
 
 | 企业及演示账号角色 | 云账号样例 | 云主机样例 |
 | --- | --- | --- |
 | 甲 `101`，`cloudops-demo` 为 `ADMIN` | `501` · `mock-acct-a` · 甲公司演示账号 | `703` · 甲-网关 · `vm-001` · `mock-cn-north` · `RUNNING`；`701` · 甲-批处理 · `vm-002` · `mock-cn-south` · `STOPPED` |
 | 乙 `102`，`cloudops-demo` 为 `MEMBER` | `502` · `mock-acct-b` · 乙公司演示账号 | `704` · 乙-应用 · `vm-001` · `mock-cn-north` · `RUNNING`；`702` · 乙-归档 · `vm-003` · `mock-cn-north` · `STOPPED` |
 
-| 待验收场景 | 预期 |
-| --- | --- |
-| 管理员成功登记 | 甲公司管理员登记新账号返回 `201`，账号出现在甲公司列表中。 |
-| 重复登记 | 同一企业重复登记同厂商、同外部账号 ID 返回 `409`，原记录保持原样。 |
-| 普通成员无权登记 | 乙公司普通成员的工作台隐藏表单，带有效 CSRF 直接发送登记请求返回 `403 TENANT_ADMIN_REQUIRED`，查库无新增账号。 |
-| 切换企业数据隔离 | 甲、乙分别只看到本企业账号与资源。延迟返回的甲公司响应不会覆盖已切到乙公司的列表。 |
-| 跨企业账号筛选与关联 | 在甲按乙的 `502` 筛选，与按不存在的账号筛选得到相同 `404`。MySQL 同时拒绝将甲的资源关联到乙账号。 |
-| 重复导入 | 重复导入甲公司同账号同地区的 `vm-001` 仍只有一行，主键保持原值，新观测可更新状态。乙公司的同名资源独立保留。 |
-| 分页、筛选与 ID | `limit=1` 时甲公司资源依次返回 `703`、`701`，第二页游标为 `null`。验证多个筛选条件交集、超出分页上限的 `400`，以及相邻大整数 ID 和游标的字符串精度。 |
+| 验收场景 | 预期 | 状态 |
+| --- | --- | --- |
+| 管理员成功登记 | 甲公司管理员登记新账号返回 `201`，账号出现在甲公司列表中。 | Day 12 已验收 |
+| 重复登记 | 同一企业重复登记同厂商、同外部账号 ID 返回 `409`，原记录保持原样。 | Day 12 已验收 |
+| 普通成员无权登记 | 乙公司普通成员的工作台隐藏表单，带有效 CSRF 直接发送登记请求返回 `403 TENANT_ADMIN_REQUIRED`，查库无新增账号。 | Day 12 已验收 |
+| 切换企业数据隔离 | 甲、乙分别只看到本企业账号与资源。切换后清除旧列表并取消上一企业的请求。 | 账号列表 Day 12、资源首屏 Day 14 已验收 |
+| 跨企业账号筛选与关联 | 在甲按乙的 `502` 筛选，与按不存在的账号筛选得到相同 `404`。MySQL 同时拒绝将甲的资源关联到乙账号。 | Day 14 API 与数据库已验收 |
+| 重复导入 | 重复导入甲公司同账号同地区的 `vm-001` 仍只有一行，主键保持原值，新观测可更新状态。乙公司的同名资源独立保留。 | Day 14 已通过 MySQL 验收 |
+| 分页、筛选与 ID | `limit=1` 时甲公司资源依次返回 `703`、`701`，第二页游标为 `null`。验证多个筛选条件交集、超出分页上限的 `400`，以及相邻大整数 ID 和游标的字符串精度。 | Day 14 API 已验收，浏览器筛选和游标分页安排在 Day 15 |
 
 ## 目标架构
 
