@@ -244,7 +244,21 @@ Day 10 已验收。 [路线图](ROADMAP.md#阶段与下一轮入口)
 - 工作台已接入云账号列表与管理员登记。登记成功从首页刷新，刷新失败只重试列表 GET。翻页透传字符串游标，切换企业取消旧请求并清理列表、游标和表单。`pnpm build` 通过。隔离浏览器使用模拟响应验证了角色可见性、输入错误、`409`、`403`、`401`、登记后的刷新恢复、末页及迟到响应。请求记录确认保留账号 ID 大小写、超出 JavaScript 安全整数范围的企业 ID 和游标。
 - **Edge 自动浏览器验收已通过。** 2026-12-10，甲公司 `ADMIN` 登记模拟云账号收到 `201`，工作台随即刷新列表。再次登记相同外部账号 ID 收到 `409`，原记录未变。仅大小写不同的两个 ID 可以共存。切到乙公司后，`MEMBER` 可读取本企业列表，甲公司账号消失，登记表单隐藏。验收后已清理临时登录账号，两条模拟云账号保留在演示甲公司。
 
-Day 12 云账号登记与列表已验收。资源清单仍待实现，下一步是 Day 13 模拟云厂商适配器。 [路线图](ROADMAP.md#阶段与下一轮入口)
+Day 12 云账号登记与列表已验收。 [路线图](ROADMAP.md#阶段与下一轮入口)
+
+## Day 13 · 模拟云厂商适配器
+
+2026-12-10 基于 `5e491f3` 实现 `cloudaccount` 领域的内部读取入口 `CloudInstanceReader.readVmInstances(AccountReference)`。调用方先按租户范围查到账号，再传入已登记的 `provider` 和 `externalAccountId`。适配器按外部账号 ID 精确匹配，保留账号和资源 ID 的大小写。同一外部账号 ID 对应同一份模拟模板，实际数据归属由调用方查得的租户和账号决定。 [接口源码](../src/main/java/com/cloudopshub/cloudaccount/adapter/CloudInstanceReader.java)
+
+- `mock-acct-a` 返回甲-网关 `vm-001` 和甲-批处理 `vm-002`，`mock-acct-b` 返回乙-应用 `vm-001` 和乙-归档 `vm-003`。`mock-acct-case` 返回 `vm-Case-A`，用于验证大小写保留。每条 `VM_INSTANCE` 快照包含外部资源 ID、显示名、`region`、`status` 和 UTC `observedAt`。同一批次共享一个 `Instant`，运行时取当前时间，固定时钟下重复读取的完整快照一致。
+- `mock-acct-fail` 每次抛出 `CloudInstanceReadException`，原因为 `MOCK_FAILURE`。`mock-acct-empty` 和其他未配置模拟资源的 `MOCK` 账号成功返回空列表。不支持的厂商以 `UNSUPPORTED_PROVIDER` 失败。所有场景使用内置模拟数据。
+- `./mvnw.cmd --batch-mode --no-transfer-progress '-Dcloudops.mysql.integration=false' '-Dcloudops.demo.init=false' test` 构建成功。Surefire 共 116 项，96 通过、0 失败、0 错误、20 项按开关跳过。新增 8 项适配器单元测试全部通过。此次未连接 MySQL，资源持久化和工作台仍待 Day 14 接入。
+
+Day 14 按顺序接入资源清单。 [云账号与资源清单设计](PROJECT_CONTEXT.md#云账号与资源清单设计)
+
+1. 完成租户授权，通过 `cloudaccount` 的公开 Service 按 `(tenantId, cloudAccountId)` 查找账号，再构造 `AccountReference`。
+2. 在数据库写入事务外读取快照。读取失败时终止导入，成功空读或本批次缺失的资源继续保留已有记录。
+3. 通过 Flyway 建立资源表，以租户与账号的复合外键校验归属，按 `(tenant_id, cloud_account_id, resource_type, region, external_resource_id)` 去重入库。随后接入资源查询 API 和工作台清单，验收重复导入和跨租户隔离。
 
 ## 后续更新
 
