@@ -2,6 +2,16 @@ export type CurrentUser = { userId: number; username: string }
 export type MyTenant = { tenantId: string; code: string; displayName: string }
 export type CreateTenantInput = { code: string; displayName: string }
 export type TenantRole = 'ADMIN' | 'MEMBER'
+export type CloudAccount = {
+  tenantId: string
+  cloudAccountId: string
+  provider: string
+  externalAccountId: string
+  displayName: string
+  createdAt: string
+}
+type CloudAccountPage = { items: CloudAccount[]; nextCursor: string | null }
+type CloudAccountInput = { externalAccountId: string; displayName: string }
 type AddedTenantMember = { tenantId: string; username: string; role: 'MEMBER' }
 
 type CsrfToken = { headerName: string; token: string }
@@ -80,6 +90,27 @@ export async function addTenantMember(tenantId: string, username: string, signal
     throw new Error('Unexpected tenant member response')
   }
   return member
+}
+
+export async function readCloudAccounts(tenantId: string, beforeId: string | undefined, signal: AbortSignal): Promise<CloudAccountPage> {
+  const query = beforeId === undefined ? '' : `?${new URLSearchParams({ beforeId })}`
+  const response = await apiRequest(`/tenants/${encodeURIComponent(tenantId)}/cloud-accounts${query}`, { signal })
+  const page: CloudAccountPage = await response.json()
+  if (!Array.isArray(page.items) || (page.nextCursor !== null && typeof page.nextCursor !== 'string')) {
+    throw new Error('Unexpected cloud accounts response')
+  }
+  return page
+}
+
+export async function registerCloudAccount(tenantId: string, { externalAccountId, displayName }: CloudAccountInput,
+  signal: AbortSignal): Promise<void> {
+  const response = await apiRequest(`/tenants/${encodeURIComponent(tenantId)}/cloud-accounts`, {
+    method: 'POST',
+    signal,
+    headers: { 'Content-Type': 'application/json', ...await csrfHeaders(signal) },
+    body: JSON.stringify({ provider: 'MOCK', externalAccountId, displayName }),
+  })
+  if (response.status !== 201) throw new Error('Unexpected cloud account registration response')
 }
 
 export async function signIn(username: string, password: string): Promise<CurrentUser> {

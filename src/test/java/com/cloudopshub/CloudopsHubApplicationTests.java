@@ -1,5 +1,6 @@
 package com.cloudopshub;
 
+import com.cloudopshub.cloudaccount.mapper.CloudAccountMapper;
 import com.cloudopshub.identity.mapper.PlatformUserMapper;
 import com.cloudopshub.identity.mapper.PlatformUserCredentialMapper;
 import com.cloudopshub.tenant.mapper.TenantMapper;
@@ -13,6 +14,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 		"spring.flyway.enabled=false"
 })
 class CloudopsHubApplicationTests {
+	@MockitoBean
+	private CloudAccountMapper cloudAccountMapper;
 
 	@MockitoBean
 	private PlatformUserMapper platformUserMapper;

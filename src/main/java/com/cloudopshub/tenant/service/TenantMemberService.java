@@ -38,11 +38,15 @@ public class TenantMemberService {
 				.getRole();
 	}
 
-	@Transactional
-	public AddedMember addExistingUser(long tenantId, long callerUserId, String username) {
+	public void requireTenantAdmin(long tenantId, long callerUserId) {
 		if (findMember(tenantId, callerUserId).map(TenantMember::getRole).orElse(null) != TenantRole.ADMIN) {
 			throw new TenantAdminRequiredException();
 		}
+	}
+
+	@Transactional
+	public AddedMember addExistingUser(long tenantId, long callerUserId, String username) {
+		requireTenantAdmin(tenantId, callerUserId);
 		var target = platformUserService.findByUsername(username).orElseThrow(TargetPlatformUserNotFoundException::new);
 		TenantMember member = addMember(tenantId, target.userId(), TenantRole.MEMBER);
 		return new AddedMember(target.username(), member.getRole());

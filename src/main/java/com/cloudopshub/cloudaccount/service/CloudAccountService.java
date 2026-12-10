@@ -1,0 +1,61 @@
+package com.cloudopshub.cloudaccount.service;
+
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+
+import com.cloudopshub.cloudaccount.entity.CloudAccount;
+import com.cloudopshub.cloudaccount.mapper.CloudAccountMapper;
+import com.cloudopshub.common.persistence.MySqlDuplicateKey;
+import com.cloudopshub.tenant.service.TenantMemberService;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class CloudAccountService {
+	public static final String MOCK_PROVIDER = "MOCK";
+
+	private final CloudAccountMapper mapper;
+	private final TenantMemberService tenantMemberService;
+
+	public CloudAccountService(CloudAccountMapper mapper, TenantMemberService tenantMemberService) {
+		this.mapper = mapper;
+		this.tenantMemberService = tenantMemberService;
+	}
+
+	@Transactional
+	public CloudAccount registerMockAccount(long tenantId, long callerId, String externalAccountId, String displayName) {
+		tenantMemberService.requireTenantAdmin(tenantId, callerId);
+		LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
+		CloudAccount account = new CloudAccount();
+		account.setTenantId(tenantId);
+		account.setProvider(MOCK_PROVIDER);
+		account.setExternalAccountId(externalAccountId);
+		account.setDisplayName(displayName);
+		account.setCreatedAt(now);
+		account.setUpdatedAt(now);
+		try {
+			mapper.insert(account);
+		} catch (DuplicateKeyException exception) {
+			if (MySqlDuplicateKey.matches(exception, "uk_cloud_account_tenant_provider_external")) {
+				throw new CloudAccountAlreadyExistsException(exception);
+			}
+			throw exception;
+		}
+		return account;
+	}
+
+	public AccountPage list(long tenantId, long callerId, Long beforeId, int limit) {
+		tenantMemberService.requireMemberRole(tenantId, callerId);
+		List<CloudAccount> rows = mapper.selectTenantPage(tenantId, beforeId, limit + 1);
+		if (rows.size() <= limit) {
+			return new AccountPage(rows, null);
+		}
+		return new AccountPage(rows.subList(0, limit), rows.get(limit - 1).getId());
+	}
+
+	public record AccountPage(List<CloudAccount> items, Long nextId) {
+	}
+}

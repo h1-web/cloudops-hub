@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { AuthApiError, readMyTenants, readTenantRole } from './auth'
 import type { MyTenant, TenantRole } from './auth'
 import { AddTenantMemberForm } from './AddTenantMemberForm'
+import { CloudAccountsPanel } from './CloudAccountsPanel'
 import { CreateTenantForm } from './CreateTenantForm'
 
 type TenantListState = { status: 'loading' | 'failed'; createdTenantId?: string }
@@ -147,6 +148,10 @@ function TenantAccessPanel({ tenantId, onSessionExpired }: { tenantId: string; o
       {state.status === 'ready' && state.role === 'ADMIN' && (
         <AddTenantMemberForm tenantId={tenantId} onSessionExpired={onSessionExpired}
           onAdminDenied={() => setState({ status: 'adminDenied' })} />
+      )}
+      {(state.status === 'ready' || state.status === 'adminDenied') && (
+        <CloudAccountsPanel tenantId={tenantId} canRegister={state.status === 'ready' && state.role === 'ADMIN'}
+          onSessionExpired={onSessionExpired} />
       )}
     </>
   )
