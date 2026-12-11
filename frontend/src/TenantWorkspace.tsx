@@ -13,6 +13,7 @@ type RoleState = { status: 'loading' | 'failed' | 'forbidden' | 'adminDenied' } 
 
 export function TenantWorkspace({ onSessionExpired }: { onSessionExpired: () => void }) {
   const [tenants, setTenants] = useState<TenantListState>({ status: 'loading' })
+  const [accountRevision, setAccountRevision] = useState(0)
 
   useEffect(() => {
     if (tenants.status !== 'loading') return
@@ -67,9 +68,10 @@ export function TenantWorkspace({ onSessionExpired }: { onSessionExpired: () => 
                 </select>
               </div>
             </div>
-            <TenantAccessPanel key={activeTenant.tenantId} tenantId={activeTenant.tenantId} onSessionExpired={onSessionExpired} />
+            <TenantAccessPanel key={activeTenant.tenantId} tenantId={activeTenant.tenantId} onSessionExpired={onSessionExpired}
+              onAccountRegistered={() => setAccountRevision((value) => value + 1)} />
           </section>
-          <CloudResourcesPanel key={activeTenant.tenantId} tenantId={activeTenant.tenantId}
+          <CloudResourcesPanel key={activeTenant.tenantId} tenantId={activeTenant.tenantId} accountRevision={accountRevision}
             onSessionExpired={onSessionExpired} />
         </>
       ) : (
@@ -93,7 +95,9 @@ export function TenantWorkspace({ onSessionExpired }: { onSessionExpired: () => 
   )
 }
 
-function TenantAccessPanel({ tenantId, onSessionExpired }: { tenantId: string; onSessionExpired: () => void }) {
+function TenantAccessPanel({ tenantId, onSessionExpired, onAccountRegistered }: {
+  tenantId: string; onSessionExpired: () => void; onAccountRegistered: () => void
+}) {
   const [state, setState] = useState<RoleState>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
 
@@ -145,7 +149,7 @@ function TenantAccessPanel({ tenantId, onSessionExpired }: { tenantId: string; o
       )}
       {(state.status === 'ready' || state.status === 'adminDenied') && (
         <CloudAccountsPanel tenantId={tenantId} canRegister={state.status === 'ready' && state.role === 'ADMIN'}
-          onSessionExpired={onSessionExpired} />
+          onSessionExpired={onSessionExpired} onAccountRegistered={onAccountRegistered} />
       )}
     </>
   )

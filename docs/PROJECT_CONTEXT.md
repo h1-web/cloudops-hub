@@ -10,8 +10,8 @@ CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理后端�
 
 | 产品范围 | 核心场景与验收条件 |
 | --- | --- |
-| 当前已实现 | 已验收真实登录、会话恢复、退出、所属企业列表和角色切换。Day 9 已验收创建企业时同事务写入首位管理员。Day 10 已验收管理员按用户名添加已有用户、重复冲突和越权零写入。Day 12 已验收 `MOCK` 云账号登记和租户内列表。Day 14 已验收 `VM_INSTANCE` 导入、查询 API 和工作台首屏。平台用户名全局唯一，同一用户在同一企业最多有一条成员记录。 |
-| 路线图已规划 | Day 15 接入并验收浏览器资源筛选和游标分页，后续交付资源同步和操作审计。 |
+| 当前已实现 | 已验收真实登录、会话恢复、退出、所属企业列表和角色切换。Day 9 已验收创建企业时同事务写入首位管理员。Day 10 已验收管理员按用户名添加已有用户、重复冲突和越权零写入。Day 12 已验收 `MOCK` 云账号登记和租户内列表。Day 14–15 已验收 `VM_INSTANCE` 导入、查询 API 和工作台资源筛选分页。平台用户名全局唯一，同一用户在同一企业最多有一条成员记录。 |
+| 路线图已规划 | Day 16 实现同步任务与权限检查，后续完成资源同步和操作审计。 |
 | 尚未确定 | 成员邀请和角色修改流程、真实厂商与账号所有权验证、后端凭据引用及资源下线规则留到相应阶段。订单、计费、AI 助手是否纳入产品以及优先级仍待确认。 |
 
 第一周验收覆盖成员模型、受控身份下的角色查询及设计文档。身份与租户阶段已完成真实登录、企业切换、企业创建和添加已有成员的验收。 [路线图](ROADMAP.md) · [第一周验收](PROGRESS.md#第一周交付验收) · [Day 9 验收](PROGRESS.md#day-9--创建企业与首位管理员) · [Day 10 验收](PROGRESS.md#day-10--管理员添加已有企业成员)
@@ -175,7 +175,7 @@ Day 11 已确认首版使用模拟云厂商 `MOCK` 和单一资源类型 `VM_INS
 | 表 | 字段 | 主键、唯一键和外键 | 查询索引 |
 | --- | --- | --- | --- |
 | `cloud_account` | `id BIGINT`、`tenant_id BIGINT`、`provider VARCHAR(24)`、`external_account_id VARCHAR(128)`、`display_name VARCHAR(128)`、`created_at`、`updated_at` | 主键 `(id)`。业务唯一键 `(tenant_id, provider, external_account_id)`。显式唯一键 `(tenant_id, id)` 供下表引用。`tenant_id` 引用 `tenant(id)`，更新和删除受限 | `(tenant_id, id)` 同时支持所属企业账号列表 |
-| `cloud_resource` | `id BIGINT`、`tenant_id BIGINT`、`cloud_account_id BIGINT`、`resource_type VARCHAR(32)`、`region VARCHAR(64)`、`external_resource_id VARCHAR(128)`、`display_name VARCHAR(128)`、`status VARCHAR(24)`、`last_seen_at`、`created_at`、`updated_at` | 主键 `(id)`。业务唯一键 `(tenant_id, cloud_account_id, resource_type, region, external_resource_id)`。复合外键 `(tenant_id, cloud_account_id)` 引用 `cloud_account(tenant_id, id)`，更新和删除受限 | `(tenant_id, id)` 支持全企业分页，`(tenant_id, cloud_account_id, id)` 支持单账号分页。地区和状态在租户范围内过滤，Day 15 用查询计划核对是否追加索引 |
+| `cloud_resource` | `id BIGINT`、`tenant_id BIGINT`、`cloud_account_id BIGINT`、`resource_type VARCHAR(32)`、`region VARCHAR(64)`、`external_resource_id VARCHAR(128)`、`display_name VARCHAR(128)`、`status VARCHAR(24)`、`last_seen_at`、`created_at`、`updated_at` | 主键 `(id)`。业务唯一键 `(tenant_id, cloud_account_id, resource_type, region, external_resource_id)`。复合外键 `(tenant_id, cloud_account_id)` 引用 `cloud_account(tenant_id, id)`，更新和删除受限 | `(tenant_id, id)` 支持全企业分页，`(tenant_id, cloud_account_id, id)` 支持单账号分页。Day 15 实测地区和状态在租户索引扫描后过滤，沿用现有索引。 [查询计划](PROGRESS.md#day-15--资源筛选与游标分页) |
 
 - `provider` 只接受 `MOCK`，`resource_type` 仅为 `VM_INSTANCE`，`status` 为 `RUNNING`、`STOPPED` 或 `UNKNOWN`。区域使用 1 至 64 个小写 ASCII 字母、数字及分隔段的单个连字符。
 - 外部账号 ID 和外部资源 ID 均在各自入口去除首尾空白后校验，允许 1 至 128 个 ASCII 字母、数字、点、下划线和连字符。原始字母大小写保留，字段使用 `ascii_bin` 排序规则，`vm-A` 与 `vm-a` 是两个 ID。大小写规则适用于去重和精确匹配。
@@ -242,7 +242,7 @@ Day 14 已实现并在隔离 MySQL 上验收资源查询 API，覆盖租户授�
 
 ### 工作台与验收样例
 
-工作台保留企业选择器和当前角色区。云账号区显示名称、厂商和外部账号 ID，管理员可打开登记表单。Day 14 已验收只读资源清单首屏，显示主机名、实例标识、归属账号、地区、状态和 UTC 最近发现时间，覆盖加载中、失败重试、企业暂无资源。切换企业时清除旧列表、取消旧请求并丢弃迟到结果。Day 15 接入并验收账号、地区、状态筛选和游标分页，以及筛选无结果和切换企业时重置筛选与游标。 [Day 14 浏览器验收](PROGRESS.md#第三步--工作台资源清单已验收)
+工作台保留企业选择器和当前角色区。云账号区显示名称、厂商和外部账号 ID，管理员可打开登记表单。只读资源清单显示主机名、实例标识、归属账号、地区、状态和 UTC 最近发现时间。Day 15 已验收账号、地区、状态组合筛选和游标分页。「应用筛选」「清空筛选」都重新查询首页，筛选无结果与企业暂无资源分别提示。续页失败时保留已显示结果并用原游标重试。切换企业时重置筛选和游标，切换企业或应用新条件时取消旧请求并丢弃迟到结果。 [Day 15 浏览器验收](PROGRESS.md#day-15--资源筛选与游标分页)
 
 | 企业及演示账号角色 | 云账号样例 | 云主机样例 |
 | --- | --- | --- |
@@ -257,7 +257,7 @@ Day 14 已实现并在隔离 MySQL 上验收资源查询 API，覆盖租户授�
 | 切换企业数据隔离 | 甲、乙分别只看到本企业账号与资源。切换后清除旧列表并取消上一企业的请求。 | 账号列表 Day 12、资源首屏 Day 14 已验收 |
 | 跨企业账号筛选与关联 | 在甲按乙的 `502` 筛选，与按不存在的账号筛选得到相同 `404`。MySQL 同时拒绝将甲的资源关联到乙账号。 | Day 14 API 与数据库已验收 |
 | 重复导入 | 重复导入甲公司同账号同地区的 `vm-001` 仍只有一行，主键保持原值，新观测可更新状态。乙公司的同名资源独立保留。 | Day 14 已通过 MySQL 验收 |
-| 分页、筛选与 ID | `limit=1` 时甲公司资源依次返回 `703`、`701`，第二页游标为 `null`。验证多个筛选条件交集、超出分页上限的 `400`，以及相邻大整数 ID 和游标的字符串精度。 | Day 14 API 已验收，浏览器筛选和游标分页安排在 Day 15 |
+| 分页、筛选与 ID | `limit=1` 时甲公司资源依次返回 `703`、`701`，第二页游标为 `null`。验证多个筛选条件交集、超出分页上限的 `400`，以及相邻大整数 ID 和游标的字符串精度。 | Day 14 API 与 Day 15 浏览器筛选、分页、失败重试及大整数透传均已验收 |
 
 ## 目标架构
 

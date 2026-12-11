@@ -17,7 +17,7 @@
 | 所属企业列表的 ID 表示 | Day 8 已通过 ID 精度验证、真实 MySQL 回归和浏览器验收。 [Day 8 验收记录](PROGRESS.md#day-8--所属企业列表与角色切换) | 新列表使用十进制字符串保留 `long` ID 的全部精度，Java 和 MySQL 继续使用 `long` 和 `BIGINT`。已有角色和认证响应延续数字型 ID，页面用列表中的字符串发起切换和角色查询。 [所属企业列表契约](PROJECT_CONTEXT.md#所属企业列表契约) |
 | 云资源的租户复合外键 | Day 14 已随 V5 落地并通过真实 MySQL 验收。 [数据模型与租户约束](PROJECT_CONTEXT.md#数据模型与租户约束) | `cloud_resource(tenant_id, cloud_account_id)` 引用 `cloud_account(tenant_id, id)`，数据库拒绝跨企业关联。应用访问仍带上租户条件。 |
 | 模拟云账号唯一性与资源导入去重 | Day 12 已验收 `MOCK` 账号唯一性。Day 14 已验收 `VM_INSTANCE` 重复导入保留主键、旧观测保留现有值及并发去重。 [Day 14 入库验收](PROGRESS.md#第一步--资源入库已验收) | 账号按 `(tenant_id, provider, external_account_id)` 唯一。资源按 `(tenant_id, cloud_account_id, resource_type, region, external_resource_id)` 唯一。外部 ID 大小写敏感。重复导入更新原行，本次未发现的资源保留，资源下线规则留到同步阶段。 |
-| 云账号和资源列表的字符串游标 | 云账号列表 Day 12 已验收。资源查询 API 的组合筛选和游标分页 Day 14 已通过 MySQL 验收，工作台首屏已通过浏览器验收。资源筛选和游标分页界面安排在 Day 15。 [API 共用规则](PROJECT_CONTEXT.md#api-共用规则) | 按 `id DESC` 连续翻页，默认 `20` 条、最多 `100` 条。读取 `limit + 1` 行判断是否还有下一页，用最后一条已返回记录的字符串 ID 作为游标，末页返回 `null`。首版分页响应包含列表和游标。 |
+| 云账号和资源列表的字符串游标 | 云账号列表 Day 12 已验收。资源查询 API 的组合筛选和游标分页 Day 14 已通过 MySQL 验收，工作台首屏已通过浏览器验收。资源筛选和游标分页界面已通过 Day 15 浏览器验收。 [API 共用规则](PROJECT_CONTEXT.md#api-共用规则) · [Day 15 验收](PROGRESS.md#day-15--资源筛选与游标分页) | 按 `id DESC` 连续翻页，默认 `20` 条、最多 `100` 条。读取 `limit + 1` 行判断是否还有下一页，用最后一条已返回记录的字符串 ID 作为游标，末页返回 `null`。首版分页响应包含列表和游标。 |
 | Redis | 后续评估接入，具体用途和时机待定。 | 优先验证 MySQL 上的正确性。有明确缓存需求后，再确定键的租户隔离、失效策略和故障时的行为。 |
 | Codex 模式 B | 已采纳，适用于项目的全部技术协作。 | 在同一个工作入口完成讨论、实现、测试和项目管理。项目上下文、验收记录与技术取舍保存在仓库，供新聊天接续。 |
 

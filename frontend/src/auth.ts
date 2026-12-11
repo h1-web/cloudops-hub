@@ -25,6 +25,8 @@ export type CloudResource = {
   status: 'RUNNING' | 'STOPPED' | 'UNKNOWN'
   lastSeenAt: string
 }
+export type CloudResourceFilters = { cloudAccountId?: string; region?: string; status?: CloudResource['status'] }
+type CloudResourceQuery = CloudResourceFilters & { beforeId?: string }
 type CloudResourcePage = { items: CloudResource[]; nextCursor: string | null }
 
 type CsrfToken = { headerName: string; token: string }
@@ -126,15 +128,22 @@ export async function registerCloudAccount(tenantId: string, { externalAccountId
   if (response.status !== 201) throw new Error('Unexpected cloud account registration response')
 }
 
-export async function readCloudResources(tenantId: string, signal: AbortSignal): Promise<CloudResource[]> {
-  const response = await apiRequest(`/tenants/${encodeURIComponent(tenantId)}/resources`, { signal })
+export async function readCloudResources(tenantId: string, { cloudAccountId, region, status, beforeId }: CloudResourceQuery,
+  signal: AbortSignal): Promise<CloudResourcePage> {
+  const parameters = new URLSearchParams()
+  if (cloudAccountId !== undefined) parameters.set('cloudAccountId', cloudAccountId)
+  if (region !== undefined) parameters.set('region', region)
+  if (status !== undefined) parameters.set('status', status)
+  if (beforeId !== undefined) parameters.set('beforeId', beforeId)
+  const query = parameters.size === 0 ? '' : `?${parameters}`
+  const response = await apiRequest(`/tenants/${encodeURIComponent(tenantId)}/resources${query}`, { signal })
   const page: CloudResourcePage = await response.json()
   if (!Array.isArray(page?.items) || (page.nextCursor !== null && typeof page.nextCursor !== 'string')
     || page.items.some((item) => item?.tenantId !== tenantId || typeof item.resourceId !== 'string'
       || typeof item.cloudAccountId !== 'string' || !Number.isFinite(Date.parse(item.lastSeenAt)))) {
     throw new Error('Unexpected cloud resource response')
   }
-  return page.items
+  return page
 }
 
 export async function signIn(username: string, password: string): Promise<CurrentUser> {

@@ -8,9 +8,9 @@ type ListState = { status: 'loading' | 'failed' | 'forbidden' }
 type Registration = { status: 'idle' | 'sending' | 'registered' | 'denied' }
   | { status: 'invalid' | 'failed'; message: string }
 
-type Props = { tenantId: string; canRegister: boolean; onSessionExpired: () => void }
+type Props = { tenantId: string; canRegister: boolean; onSessionExpired: () => void; onAccountRegistered: () => void }
 
-export function CloudAccountsPanel({ tenantId, canRegister, onSessionExpired }: Props) {
+export function CloudAccountsPanel({ tenantId, canRegister, onSessionExpired, onAccountRegistered }: Props) {
   const [list, setList] = useState<ListState>({ status: 'loading' })
   const [registration, setRegistration] = useState<Registration>({ status: 'idle' })
   const listRequest = useRef<AbortController | null>(null)
@@ -85,6 +85,7 @@ export function CloudAccountsPanel({ tenantId, canRegister, onSessionExpired }: 
       if (request.signal.aborted) return
       form.reset()
       setRegistration({ status: 'registered' })
+      onAccountRegistered()
       void loadPage()
     } catch (error) {
       if (request.signal.aborted) return
