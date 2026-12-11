@@ -1,0 +1,48 @@
+package com.cloudopshub.sync.service;
+
+import com.cloudopshub.cloudaccount.service.CloudAccountNotFoundException;
+import com.cloudopshub.cloudaccount.service.CloudAccountService;
+import com.cloudopshub.common.persistence.MySqlDuplicateKey;
+import com.cloudopshub.sync.mapper.SyncJobMapper;
+import com.cloudopshub.sync.mapper.SyncJobMapper.SyncJobRow;
+import com.cloudopshub.tenant.service.TenantMemberService;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class SyncJobService {
+	private final TenantMemberService members;
+	private final CloudAccountService accounts;
+	private final SyncJobMapper jobs;
+
+	public SyncJobService(TenantMemberService members, CloudAccountService accounts, SyncJobMapper jobs) {
+		this.members = members;
+		this.accounts = accounts;
+		this.jobs = jobs;
+	}
+
+	@Transactional
+	public Submission submit(long tenantId, long cloudAccountId, long userId, String key) {
+		members.requireTenantAdmin(tenantId, userId);
+		accounts.findAccountReference(tenantId, cloudAccountId).orElseThrow(CloudAccountNotFoundException::new);
+
+		boolean created = true;
+		try {
+			jobs.insertPending(tenantId, cloudAccountId, userId, key);
+		} catch (DuplicateKeyException exception) {
+			if (!MySqlDuplicateKey.matches(exception, "uk_sync_job_request")) {
+				throw exception;
+			}
+			created = false;
+		}
+		SyncJobRow job = jobs.selectByRequestForShare(tenantId, cloudAccountId, userId, key);
+		if (job == null) {
+			throw new IllegalStateException("Sync job missing after submission");
+		}
+		return new Submission(job, created);
+	}
+
+	public record Submission(SyncJobRow job, boolean created) {
+	}
+}

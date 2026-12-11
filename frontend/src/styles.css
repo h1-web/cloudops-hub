@@ -117,6 +117,7 @@ h1 { font-size: clamp(34px, 3.6vw, 48px); font-weight: 750; letter-spacing: -0.0
 .cloud-account-list { display: grid; gap: 12px; justify-items: start; padding: 0 24px 24px; font-size: 14px; }
 .cloud-account-list p { margin: 0; }
 .cloud-account-list td { padding: 11px 24px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.cloud-account-sync .session-button + p { margin-top: 6px; }
 .resource-count { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .resource-filter-form { padding: 0 24px 18px; border-bottom: 1px solid var(--line); }
 .resource-filter-fields { display: grid; grid-template-columns: 1.3fr 1fr 0.8fr; gap: 12px; }

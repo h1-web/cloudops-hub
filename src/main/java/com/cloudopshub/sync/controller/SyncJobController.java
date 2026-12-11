@@ -1,0 +1,73 @@
+package com.cloudopshub.sync.controller;
+
+import java.util.regex.Pattern;
+
+import com.cloudopshub.cloudaccount.service.CloudAccountNotFoundException;
+import com.cloudopshub.identity.security.PlatformUserDetails;
+import com.cloudopshub.sync.dto.SyncJobResponse;
+import com.cloudopshub.sync.service.SyncJobService;
+import com.cloudopshub.tenant.service.TenantAdminRequiredException;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RestController;
+
+import static com.cloudopshub.common.web.ApiQueryParameters.parseId;
+
+@RestController
+public class SyncJobController {
+	private static final Pattern IDEMPOTENCY_KEY = Pattern.compile("[A-Za-z0-9_-]{1,64}");
+	private final SyncJobService jobs;
+
+	public SyncJobController(SyncJobService jobs) {
+		this.jobs = jobs;
+	}
+
+	@PostMapping("/api/v1/tenants/{tenantId}/cloud-accounts/{cloudAccountId}/sync-jobs")
+	public ResponseEntity<?> submit(@PathVariable("tenantId") String tenantId,
+			@PathVariable("cloudAccountId") String cloudAccountId, @RequestHeader HttpHeaders headers,
+			Authentication authentication) {
+		var caller = PlatformUserDetails.authenticatedUser(authentication).orElse(null);
+		if (caller == null) {
+			return error(HttpStatus.UNAUTHORIZED, "AUTHENTICATION_REQUIRED", "需要已认证的调用方身份");
+		}
+		Long tenant = parseId(tenantId);
+		if (tenant == null) {
+			return error(HttpStatus.BAD_REQUEST, "INVALID_TENANT_ID", "租户 ID 必须是有效的正整数");
+		}
+		Long account = parseId(cloudAccountId);
+		if (account == null) {
+			return error(HttpStatus.BAD_REQUEST, "INVALID_CLOUD_ACCOUNT_ID", "云账号 ID 必须是有效的正整数");
+		}
+		var keys = headers.get("Idempotency-Key");
+		if (keys == null || keys.size() != 1 || !IDEMPOTENCY_KEY.matcher(keys.get(0)).matches()) {
+			return error(HttpStatus.BAD_REQUEST, "INVALID_IDEMPOTENCY_KEY", "请提供有效的 Idempotency-Key 请求头");
+		}
+		var submission = jobs.submit(tenant, account, caller.userId(), keys.get(0));
+		HttpStatus status = submission.created() ? HttpStatus.CREATED : HttpStatus.OK;
+		return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(SyncJobResponse.from(submission.job()));
+	}
+
+	@ExceptionHandler(TenantAdminRequiredException.class)
+	ResponseEntity<ApiError> adminRequired() {
+		return error(HttpStatus.FORBIDDEN, "TENANT_ADMIN_REQUIRED", "需要目标企业的管理员权限");
+	}
+
+	@ExceptionHandler(CloudAccountNotFoundException.class)
+	ResponseEntity<ApiError> accountNotFound() {
+		return error(HttpStatus.NOT_FOUND, "CLOUD_ACCOUNT_NOT_FOUND", "云账号不存在");
+	}
+
+	private static ResponseEntity<ApiError> error(HttpStatus status, String code, String message) {
+		return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(new ApiError(code, message));
+	}
+
+	private record ApiError(String code, String message) {
+	}
+}

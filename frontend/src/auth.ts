@@ -128,6 +128,17 @@ export async function registerCloudAccount(tenantId: string, { externalAccountId
   if (response.status !== 201) throw new Error('Unexpected cloud account registration response')
 }
 
+export async function submitSyncJob(tenantId: string, cloudAccountId: string, key: string, signal: AbortSignal) {
+  const response = await apiRequest(`/tenants/${encodeURIComponent(tenantId)}/cloud-accounts/${encodeURIComponent(cloudAccountId)}/sync-jobs`, {
+    method: 'POST', signal, headers: { 'Idempotency-Key': key, ...await csrfHeaders(signal) },
+  })
+  const job = await response.json()
+  if ((response.status !== 200 && response.status !== 201) || job?.tenantId !== tenantId
+    || job.cloudAccountId !== cloudAccountId || typeof job.syncJobId !== 'string') {
+    throw new Error('Unexpected sync job submission response')
+  }
+}
+
 export async function readCloudResources(tenantId: string, { cloudAccountId, region, status, beforeId }: CloudResourceQuery,
   signal: AbortSignal): Promise<CloudResourcePage> {
   const parameters = new URLSearchParams()

@@ -1,24 +1,31 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { AuthApiError, readCloudAccounts, registerCloudAccount } from './auth'
+import { AuthApiError, readCloudAccounts, registerCloudAccount, submitSyncJob } from './auth'
 import type { CloudAccount } from './auth'
 
 type ListState = { status: 'loading' | 'failed' | 'forbidden' }
   | { status: 'ready'; items: CloudAccount[]; nextCursor: string | null; more: 'idle' | 'loading' | 'failed' }
 type Registration = { status: 'idle' | 'sending' | 'registered' | 'denied' }
   | { status: 'invalid' | 'failed'; message: string }
+type SyncSubmission = { status: 'sending' | 'submitted' } | { status: 'retry'; key: string; message: string }
 
 type Props = { tenantId: string; canRegister: boolean; onSessionExpired: () => void; onAccountRegistered: () => void }
+
+const SYNC_SUBMISSION_TIMEOUT_MS = 10_000
 
 export function CloudAccountsPanel({ tenantId, canRegister, onSessionExpired, onAccountRegistered }: Props) {
   const [list, setList] = useState<ListState>({ status: 'loading' })
   const [registration, setRegistration] = useState<Registration>({ status: 'idle' })
+  const [submissions, setSubmissions] = useState<Partial<Record<string, SyncSubmission>>>({})
   const listRequest = useRef<AbortController | null>(null)
   const registrationRequest = useRef<AbortController | null>(null)
+  const syncRequests = useRef(new Map<string, AbortController>())
 
   useLayoutEffect(() => () => {
     listRequest.current?.abort()
     registrationRequest.current?.abort()
+    syncRequests.current.forEach((request) => request.abort())
+    syncRequests.current.clear()
   }, [])
 
   const loadPage = useCallback(async (beforeId?: string) => {
@@ -58,6 +65,7 @@ export function CloudAccountsPanel({ tenantId, canRegister, onSessionExpired, on
   const registered = registration.status === 'registered'
   const submitting = registration.status === 'sending'
   const canShowForm = canRegister && registration.status !== 'denied' && list.status !== 'forbidden'
+  const canSync = canRegister && list.status !== 'forbidden'
   const awaitingRefresh = registered && list.status !== 'ready'
 
   async function handleRegister(event: FormEvent<HTMLFormElement>) {
@@ -94,6 +102,35 @@ export function CloudAccountsPanel({ tenantId, canRegister, onSessionExpired, on
       else setRegistration({ status: 'failed', message: registerError(error) })
     } finally {
       registrationRequest.current = null
+    }
+  }
+
+  async function handleSync(cloudAccountId: string) {
+    if (!canSync || syncRequests.current.has(cloudAccountId)) return
+
+    const previous = submissions[cloudAccountId]
+    const key = previous?.status === 'retry' ? previous.key : crypto.randomUUID()
+    const request = new AbortController()
+    syncRequests.current.set(cloudAccountId, request)
+    const deadline = window.setTimeout(() => request.abort(), SYNC_SUBMISSION_TIMEOUT_MS)
+    setSubmissions((current) => ({ ...current, [cloudAccountId]: { status: 'sending' } }))
+    try {
+      await submitSyncJob(tenantId, cloudAccountId, key, request.signal)
+      if (!request.signal.aborted) {
+        setSubmissions((current) => ({ ...current, [cloudAccountId]: { status: 'submitted' } }))
+      }
+    } catch (error) {
+      if (syncRequests.current.get(cloudAccountId) !== request) return
+      if (!request.signal.aborted && error instanceof AuthApiError && error.status === 401) {
+        onSessionExpired()
+        return
+      }
+      const message = request.signal.aborted
+        ? '等待同步提交响应超时，暂时无法确认结果，请重试。' : syncSubmissionError(error)
+      setSubmissions((current) => ({ ...current, [cloudAccountId]: { status: 'retry', key, message } }))
+    } finally {
+      window.clearTimeout(deadline)
+      if (syncRequests.current.get(cloudAccountId) === request) syncRequests.current.delete(cloudAccountId)
     }
   }
 
@@ -135,13 +172,30 @@ export function CloudAccountsPanel({ tenantId, canRegister, onSessionExpired, on
           <>
             {list.items.length === 0 ? <p role="status">当前企业暂无云账号。</p> : (
               <table>
-                <thead><tr><th scope="col">显示名</th><th scope="col">厂商</th><th scope="col">外部账号 ID</th></tr></thead>
+                <thead><tr>
+                  <th scope="col">显示名</th><th scope="col">厂商</th><th scope="col">外部账号 ID</th>
+                  {canSync && <th scope="col">同步</th>}
+                </tr></thead>
                 <tbody>
-                  {list.items.map((account) => (
-                    <tr key={account.cloudAccountId}>
-                      <td>{account.displayName}</td><td>{account.provider}</td><td>{account.externalAccountId}</td>
-                    </tr>
-                  ))}
+                  {list.items.map((account) => {
+                    const submission = submissions[account.cloudAccountId]
+                    return (
+                      <tr key={account.cloudAccountId}>
+                        <td>{account.displayName}</td><td>{account.provider}</td><td>{account.externalAccountId}</td>
+                        {canSync && <td className="cloud-account-sync">
+                          <button className="session-button" type="button" disabled={submission?.status === 'sending'}
+                            onClick={() => void handleSync(account.cloudAccountId)}>
+                            {submission?.status === 'sending' ? '提交中…'
+                              : submission?.status === 'retry' ? '重试提交' : '发起同步'}
+                          </button>
+                          {submission?.status === 'submitted' && <p className="member-success" role="status">
+                            同步任务已提交，等待执行
+                          </p>}
+                          {submission?.status === 'retry' && <p className="request-error" role="alert">{submission.message}</p>}
+                        </td>}
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             )}
@@ -173,4 +227,13 @@ function registerError(error: unknown) {
     if (error.status === 403) return '你没有当前企业的云账号登记权限。'
   }
   return '暂时无法确认登记结果，请核对账号列表后再试。'
+}
+
+function syncSubmissionError(error: unknown) {
+  if (error instanceof AuthApiError) {
+    if (error.code === 'CSRF_INVALID') return '请求的安全校验未通过，请重试。'
+    if (error.status === 403) return '你没有发起同步的权限。'
+    if (error.status === 404) return '云账号不存在。'
+  }
+  return '暂时无法确认同步任务是否已提交，请重试。'
 }

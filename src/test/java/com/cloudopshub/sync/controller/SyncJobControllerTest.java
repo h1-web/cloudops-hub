@@ -1,0 +1,179 @@
+package com.cloudopshub.sync.controller;
+
+import java.sql.SQLException;
+import java.time.LocalDateTime;
+import java.util.Optional;
+
+import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.AccountReference;
+import com.cloudopshub.cloudaccount.service.CloudAccountService;
+import com.cloudopshub.identity.security.ApiSecurityConfiguration;
+import com.cloudopshub.identity.security.PasswordHashConfiguration;
+import com.cloudopshub.identity.security.PlatformUserDetails;
+import com.cloudopshub.identity.service.PlatformUserService;
+import com.cloudopshub.sync.mapper.SyncJobMapper;
+import com.cloudopshub.sync.mapper.SyncJobMapper.SyncJobRow;
+import com.cloudopshub.sync.service.SyncJobService;
+import com.cloudopshub.tenant.entity.TenantMember;
+import com.cloudopshub.tenant.entity.TenantRole;
+import com.cloudopshub.tenant.mapper.TenantMemberMapper;
+import com.cloudopshub.tenant.service.TenantMemberService;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpHeaders;
+import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.json.JsonCompareMode;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@WebMvcTest(SyncJobController.class)
+@Import({SyncJobService.class, TenantMemberService.class, ApiSecurityConfiguration.class, PasswordHashConfiguration.class})
+class SyncJobControllerTest {
+	private static final String ENDPOINT = "/api/v1/tenants/{tenantId}/cloud-accounts/{cloudAccountId}/sync-jobs";
+	private static final long TENANT = 9007199254740993L;
+	private static final long ACCOUNT = 9007199254740992L;
+	private static final long CALLER = 7L;
+	private static final String KEY = "Request-007";
+	private static final PlatformUserDetails USER = new PlatformUserDetails(CALLER, "test-admin", "test-only");
+	private static final String RESPONSE = """
+			{"syncJobId":"9007199254740995","tenantId":"9007199254740993","cloudAccountId":"9007199254740992",
+			 "requestedByUserId":"7","status":"PENDING","createdAt":"2026-12-11T05:01:02.123456Z"}
+			""";
+	private final MockMvc mvc;
+	private final SyncJobService service;
+
+	@MockitoBean private SyncJobMapper jobs;
+	@MockitoBean private CloudAccountService accounts;
+	@MockitoBean private TenantMemberMapper members;
+	@MockitoBean private PlatformUserService users;
+	@MockitoBean private UserDetailsService userDetails;
+
+	@Autowired
+	SyncJobControllerTest(MockMvc mvc, SyncJobService service) {
+		this.mvc = mvc;
+		this.service = service;
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void writesBeforeLookUpAndReturnsTheSameScopedJobOnReplay(boolean created) throws Exception {
+		allowAccount();
+		when(jobs.selectByRequestForShare(TENANT, ACCOUNT, CALLER, KEY)).thenReturn(new SyncJobRow(9007199254740995L,
+				TENANT, ACCOUNT, CALLER, "PENDING", LocalDateTime.parse("2026-12-11T05:01:02.123456")));
+		if (!created) {
+			doThrow(duplicate("sync_job.uk_sync_job_request")).when(jobs).insertPending(TENANT, ACCOUNT, CALLER, KEY);
+		}
+		mvc.perform(request().header("Idempotency-Key", KEY).header("X-User-Id", 123).param("userId", "123")
+					.with(user(USER)).with(csrf().asHeader()))
+				.andExpect(status().is(created ? 201 : 200)).andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+				.andExpect(content().json(RESPONSE, JsonCompareMode.STRICT));
+		var order = inOrder(members, accounts, jobs);
+		order.verify(members).selectByTenantAndUser(TENANT, CALLER);
+		order.verify(accounts).findAccountReference(TENANT, ACCOUNT);
+		order.verify(jobs).insertPending(TENANT, ACCOUNT, CALLER, KEY);
+		order.verify(jobs).selectByRequestForShare(TENANT, ACCOUNT, CALLER, KEY);
+	}
+
+	@Test
+	void unrelatedUniqueErrorsAreNotTreatedAsReplay() {
+		allowAccount();
+		var failure = duplicate("sync_job.PRIMARY");
+		doThrow(failure).when(jobs).insertPending(TENANT, ACCOUNT, CALLER, KEY);
+		assertThatThrownBy(() -> service.submit(TENANT, ACCOUNT, CALLER, KEY)).isSameAs(failure);
+	}
+
+	@Test
+	void csrfAndTrustBoundaryPreventAnonymousAndForgedRequests() throws Exception {
+		error(mvc.perform(request().with(csrf().asHeader()).header("X-User-Id", CALLER)), 401, "AUTHENTICATION_REQUIRED");
+		error(mvc.perform(request().with(user("untrusted")).with(csrf().asHeader())), 401, "AUTHENTICATION_REQUIRED");
+		error(mvc.perform(request().with(user(USER)).header("Idempotency-Key", KEY)), 403, "CSRF_INVALID");
+		verifyNoInteractions(members, accounts, jobs);
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {true, false})
+	void nonAdminsCannotLookUpAccountsOrWrite(boolean isMember) throws Exception {
+		if (isMember) stubRole(TenantRole.MEMBER);
+		error(mvc.perform(request().with(user(USER)).with(csrf().asHeader()).header("Idempotency-Key", KEY)),
+				403, "TENANT_ADMIN_REQUIRED");
+		verifyNoInteractions(accounts, jobs);
+	}
+
+	@Test
+	void missingAccountIsNotFoundWithoutWriting() throws Exception {
+		stubRole(TenantRole.ADMIN);
+		error(mvc.perform(request().with(user(USER)).with(csrf().asHeader()).header("Idempotency-Key", KEY)),
+				404, "CLOUD_ACCOUNT_NOT_FOUND");
+		verifyNoInteractions(jobs);
+	}
+
+	@ParameterizedTest
+	@CsvSource({"0,1,INVALID_TENANT_ID", "1,02,INVALID_CLOUD_ACCOUNT_ID", "1,9223372036854775808,INVALID_CLOUD_ACCOUNT_ID"})
+	void validatesCanonicalPathIds(String tenant, String account, String code) throws Exception {
+		error(mvc.perform(post(ENDPOINT, tenant, account).with(user(USER)).with(csrf().asHeader()).header("Idempotency-Key", KEY)),
+				400, code);
+		verifyNoInteractions(members, accounts, jobs);
+	}
+
+	@ParameterizedTest
+	@NullAndEmptySource
+	@ValueSource(strings = {"with spaces", "重复", "abc,def", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
+	void validatesIdempotencyHeader(String key) throws Exception {
+		var request = request().with(user(USER)).with(csrf().asHeader());
+		if (key != null) request.header("Idempotency-Key", key);
+		error(mvc.perform(request), 400, "INVALID_IDEMPOTENCY_KEY");
+		verifyNoInteractions(members, accounts, jobs);
+	}
+
+	@Test
+	void rejectsMultipleHeaderValues() throws Exception {
+		error(mvc.perform(request().with(user(USER)).with(csrf().asHeader()).header("Idempotency-Key", KEY, KEY)),
+				400, "INVALID_IDEMPOTENCY_KEY");
+		verifyNoInteractions(members, accounts, jobs);
+	}
+
+	private void allowAccount() {
+		stubRole(TenantRole.ADMIN);
+		when(accounts.findAccountReference(TENANT, ACCOUNT)).thenReturn(Optional.of(new AccountReference("MOCK", "mock-acct-a")));
+	}
+
+	private void stubRole(TenantRole role) {
+		var member = new TenantMember();
+		member.setRole(role);
+		when(members.selectByTenantAndUser(TENANT, CALLER)).thenReturn(member);
+	}
+
+	private static MockHttpServletRequestBuilder request() {
+		return post(ENDPOINT, TENANT, ACCOUNT);
+	}
+
+	private static DuplicateKeyException duplicate(String key) {
+		return new DuplicateKeyException("Duplicate", new SQLException("Duplicate entry 'fixture' for key '" + key + "'", "23000", 1062));
+	}
+
+	private static void error(ResultActions result, int expectedStatus, String code) throws Exception {
+		result.andExpect(status().is(expectedStatus)).andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+				.andExpect(jsonPath("$.code").value(code)).andExpect(jsonPath("$.message").isNotEmpty());
+	}
+}
