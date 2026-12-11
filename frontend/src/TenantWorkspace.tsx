@@ -6,6 +6,7 @@ import { AddTenantMemberForm } from './AddTenantMemberForm'
 import { CloudAccountsPanel } from './CloudAccountsPanel'
 import { CloudResourcesPanel } from './CloudResourcesPanel'
 import { CreateTenantForm } from './CreateTenantForm'
+import { SyncJobsPanel } from './SyncJobsPanel'
 
 type TenantListState = { status: 'loading' | 'failed'; createdTenantId?: string }
   | { status: 'ready'; items: MyTenant[]; selectedTenantId?: string }
@@ -14,6 +15,7 @@ type RoleState = { status: 'loading' | 'failed' | 'forbidden' | 'adminDenied' } 
 export function TenantWorkspace({ onSessionExpired }: { onSessionExpired: () => void }) {
   const [tenants, setTenants] = useState<TenantListState>({ status: 'loading' })
   const [accountRevision, setAccountRevision] = useState(0)
+  const [syncRevision, setSyncRevision] = useState(0)
 
   useEffect(() => {
     if (tenants.status !== 'loading') return
@@ -71,8 +73,10 @@ export function TenantWorkspace({ onSessionExpired }: { onSessionExpired: () => 
             <TenantAccessPanel key={activeTenant.tenantId} tenantId={activeTenant.tenantId} onSessionExpired={onSessionExpired}
               onAccountRegistered={() => setAccountRevision((value) => value + 1)} />
           </section>
+          <SyncJobsPanel key={`jobs:${activeTenant.tenantId}`} tenantId={activeTenant.tenantId} revision={syncRevision}
+            onRefresh={() => setSyncRevision((value) => value + 1)} onSessionExpired={onSessionExpired} />
           <CloudResourcesPanel key={activeTenant.tenantId} tenantId={activeTenant.tenantId} accountRevision={accountRevision}
-            onSessionExpired={onSessionExpired} />
+            refreshRevision={syncRevision} onSessionExpired={onSessionExpired} />
         </>
       ) : (
         <section className="resource-panel" aria-label="所属企业">

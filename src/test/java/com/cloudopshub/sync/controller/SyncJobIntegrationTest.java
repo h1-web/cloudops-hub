@@ -6,17 +6,22 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.UUID;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import com.cloudopshub.cloudaccount.service.CloudAccountService;
+import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.AccountReference;
+import com.cloudopshub.cloudaccount.adapter.MockCloudInstanceReader;
 import com.cloudopshub.identity.AuthTestRequests;
 import com.cloudopshub.identity.AuthTestRequests.CsrfSession;
 import com.cloudopshub.identity.mapper.PlatformUserCredentialMapper;
 import com.cloudopshub.identity.service.PlatformUserService;
 import com.cloudopshub.inventory.mapper.CloudResourceMapper;
 import com.cloudopshub.sync.mapper.SyncJobMapper;
+import com.cloudopshub.sync.service.SyncJobRunner;
 import com.cloudopshub.tenant.entity.TenantRole;
 import com.cloudopshub.tenant.service.TenantMemberService;
 import com.cloudopshub.tenant.service.TenantService;
@@ -36,12 +41,14 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
@@ -52,6 +59,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -61,7 +71,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @EnabledIfSystemProperty(named = "cloudops.mysql.integration", matches = "true")
 @ActiveProfiles("mysql-it")
-@SpringBootTest
+@SpringBootTest(properties = "cloudops.sync.execution.enabled=false")
 @AutoConfigureMockMvc
 class SyncJobIntegrationTest {
 	private static final String ENDPOINT = "/api/v1/tenants/{tenantId}/cloud-accounts/{cloudAccountId}/sync-jobs";
@@ -78,6 +88,8 @@ class SyncJobIntegrationTest {
 	@Autowired private CloudAccountService accounts;
 	@Autowired private CloudResourceMapper resources;
 	@Autowired private SyncJobMapper jobs;
+	@Autowired private SyncJobRunner runner;
+	@MockitoSpyBean private MockCloudInstanceReader reader;
 	@Autowired private JdbcTemplate jdbc;
 	@Autowired private PlatformTransactionManager transactionManager;
 	@Autowired private InsertBarrier insertBarrier;
@@ -219,6 +231,131 @@ class SyncJobIntegrationTest {
 		assertThat(countJobs()).isEqualTo(4);
 	}
 
+	@Test
+	void competingWorkersReadOnlyOnceAfterTheClaimCommits() throws Exception {
+		long id = pending(fixture.accountA(), "competing");
+		var entered = new CountDownLatch(1);
+		var release = new CountDownLatch(1);
+		var account = new AccountReference("MOCK", "mock-acct-a");
+		doAnswer(invocation -> {
+			assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+			assertThat(jobResult(id)).containsEntry("status", "RUNNING");
+			entered.countDown();
+			assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
+			return invocation.callRealMethod();
+		}).when(reader).readVmInstances(account);
+		var executor = Executors.newFixedThreadPool(2);
+		try {
+			var first = executor.submit(() -> runner.run(fixture.tenantA(), id));
+			assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+			var second = executor.submit(() -> runner.run(fixture.tenantA(), id));
+			second.get(10, TimeUnit.SECONDS);
+			release.countDown();
+			first.get(10, TimeUnit.SECONDS);
+		} finally {
+			release.countDown();
+			executor.shutdownNow();
+			assertThat(executor.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+		}
+		org.mockito.Mockito.verify(reader).readVmInstances(account);
+		assertThat(jobResult(id)).containsEntry("status", "SUCCEEDED").containsEntry("resource_count", 2L);
+		assertThat(resourceRows()).hasSize(3);
+	}
+
+	@Test
+	void repeatedExecutionPreservesResourceIdsAndEmptyReadsPreserveRows() {
+		long tenant = fixture.tenantA();
+		runner.run(tenant, pending(fixture.accountA(), "first"));
+		var ids = resourceRows().stream().map(row -> row.get("id")).toList();
+		assertThat(ids).hasSize(3);
+		runner.run(tenant, pending(fixture.accountA(), "second"));
+		assertThat(resourceRows().stream().map(row -> row.get("id"))).containsExactlyElementsOf(ids);
+		var beforeEmpty = resourceRows();
+		doReturn(List.of()).when(reader).readVmInstances(new AccountReference("MOCK", "mock-acct-a"));
+		long empty = pending(fixture.accountA(), "empty");
+		runner.run(tenant, empty);
+		assertThat(jobResult(empty)).containsEntry("status", "SUCCEEDED").containsEntry("resource_count", 0L);
+		assertThat(resourceRows()).isEqualTo(beforeEmpty);
+	}
+
+	@Test
+	void failedReadAndMissingAdministratorHaveSafeTerminalCodesAndNoWrites() {
+		long tenant = fixture.tenantA();
+		long failingAccount = accounts.registerMockAccount(tenant, fixture.admin().id(), "mock-acct-fail", "读取失败").getId();
+		long failed = pending(failingAccount, "failed-read");
+		long revoked = pending(fixture.accountA(), "revoked");
+		var before = resourceRows();
+		runner.run(tenant, failed);
+		assertThat(jobResult(failed)).containsEntry("status", "FAILED").containsEntry("failure_code", "CLOUD_READ_FAILED")
+				.containsEntry("resource_count", null);
+		org.mockito.Mockito.clearInvocations(reader);
+		jdbc.update("UPDATE tenant_member SET role = 'MEMBER' WHERE tenant_id = ? AND user_id = ?", tenant, fixture.admin().id());
+		runner.run(tenant, revoked);
+		assertThat(jobResult(revoked)).containsEntry("status", "FAILED").containsEntry("failure_code", "REQUESTER_NOT_ADMIN");
+		verifyNoInteractions(reader);
+		assertThat(resourceRows()).isEqualTo(before);
+	}
+
+	@Test
+	void actualSuccessUpdateFailureRollsBackResourcesBeforeRecordingFailure() {
+		long id = pending(fixture.accountA(), "rollback");
+		var before = resourceRows();
+		insertBarrier.failSuccessFor = id;
+		try {
+			runner.run(fixture.tenantA(), id);
+			assertThat(insertBarrier.rejectedSuccess).isTrue();
+		} finally {
+			insertBarrier.failSuccessFor = 0;
+			insertBarrier.rejectedSuccess = false;
+		}
+		assertThat(resourceRows()).isEqualTo(before);
+		assertThat(jobResult(id)).containsEntry("status", "FAILED").containsEntry("failure_code", "SYNC_EXECUTION_FAILED")
+				.containsEntry("resource_count", 2L);
+	}
+
+	@Test
+	void listsRecentResultsForMembersAndReplaysTheCurrentState() throws Exception {
+		var admin = login(fixture.admin());
+		var member = login(fixture.member());
+		var outsider = login(fixture.outsider());
+		long tenant = fixture.tenantA();
+		long first = pending(fixture.accountA(), "executed");
+		runner.run(fixture.tenantB(), first);
+		assertThat(jobResult(first)).containsEntry("status", "PENDING");
+		runner.run(tenant, first);
+		long second = pending(fixture.accountA(), "waiting");
+		var endpoint = "/api/v1/tenants/{tenantId}/sync-jobs";
+		mvc.perform(get(endpoint, tenant).session(member.session()))
+				.andExpect(status().isOk()).andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+				.andExpect(jsonPath("$.items.length()").value(2))
+				.andExpect(jsonPath("$.items[0].syncJobId").value(Long.toString(second)))
+				.andExpect(jsonPath("$.items[1].syncJobId").value(Long.toString(first)))
+				.andExpect(jsonPath("$.items[1].cloudAccountId").value(Long.toString(fixture.accountA())))
+				.andExpect(jsonPath("$.items[1].status").value("SUCCEEDED"))
+				.andExpect(jsonPath("$.items[1].startedAt").exists()).andExpect(jsonPath("$.items[1].finishedAt").exists())
+				.andExpect(jsonPath("$.items[1].resourceCount").value(2))
+				.andExpect(jsonPath("$.items[1].idempotencyKey").doesNotHaveJsonPath());
+		mvc.perform(get(endpoint, tenant).session(admin.session()).param("limit", "1"))
+				.andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1));
+		assertError(mvc.perform(get(endpoint, tenant).session(admin.session()).param("limit", "101")), 400, "INVALID_QUERY_PARAMETERS");
+		assertError(mvc.perform(get(endpoint, tenant).session(outsider.session())), 403, "TENANT_MEMBERSHIP_REQUIRED");
+		assertError(mvc.perform(get(endpoint, tenant)), 401, "AUTHENTICATION_REQUIRED");
+		mvc.perform(get(endpoint, fixture.tenantB()).session(outsider.session()))
+				.andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+		mvc.perform(submit(admin, tenant, fixture.accountA(), "executed")).andExpect(status().isOk())
+				.andExpect(jsonPath("$.syncJobId").value(Long.toString(first)))
+				.andExpect(jsonPath("$.status").value("SUCCEEDED"));
+	}
+
+	private long pending(long accountId, String key) {
+		jobs.insertPending(fixture.tenantA(), accountId, fixture.admin().id(), key);
+		return jobs.selectByRequestForShare(fixture.tenantA(), accountId, fixture.admin().id(), key).id();
+	}
+
+	private Map<String, Object> jobResult(long id) {
+		return jdbc.queryForMap("SELECT * FROM sync_job WHERE tenant_id = ? AND id = ?", fixture.tenantA(), id);
+	}
+
 	private CsrfSession login(TestUser user) throws Exception {
 		var csrf = AuthTestRequests.fetchCsrf(mvc, null);
 		var session = (MockHttpSession) mvc.perform(AuthTestRequests.loginRequest(csrf, user.username(), user.password()))
@@ -276,6 +413,8 @@ class SyncJobIntegrationTest {
 	@Intercepts(@Signature(type = Executor.class, method = "update", args = {MappedStatement.class, Object.class}))
 	static class InsertBarrier implements Interceptor {
 		private volatile Gate gate;
+		private volatile long failSuccessFor;
+		private volatile boolean rejectedSuccess;
 
 		void enable(String key) {
 			gate = new Gate(key, new CyclicBarrier(2));
@@ -287,13 +426,45 @@ class SyncJobIntegrationTest {
 
 		@Override
 		public Object intercept(Invocation invocation) throws Throwable {
+			var statement = (MappedStatement) invocation.getArgs()[0];
+			if (failSuccessFor != 0 && statement.getId().equals(SyncJobMapper.class.getName() + ".succeed")
+					&& Long.valueOf(failSuccessFor).equals(((Map<?, ?>) invocation.getArgs()[1]).get("id"))) {
+				return rejectSuccessUpdate(invocation);
+			}
 			Gate active = gate;
-			if (active != null && ((MappedStatement) invocation.getArgs()[0]).getId().equals(SyncJobMapper.class.getName() + ".insertPending")
+			if (active != null && statement.getId().equals(SyncJobMapper.class.getName() + ".insertPending")
 					&& active.key().equals(((Map<?, ?>) invocation.getArgs()[1]).get("key"))) {
 				assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
 				active.barrier().await(10, TimeUnit.SECONDS);
 			}
 			return invocation.proceed();
+		}
+
+		@SuppressWarnings("unchecked")
+		private Object rejectSuccessUpdate(Invocation invocation) throws Throwable {
+			assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
+			var parameters = (Map<String, Object>) invocation.getArgs()[1];
+			var connection = ((Executor) invocation.getTarget()).getTransaction().getConnection();
+			try (var count = connection.prepareStatement("""
+					SELECT COUNT(*) FROM cloud_resource WHERE tenant_id = ? AND external_resource_id IN ('vm-001', 'vm-002')
+					""")) {
+				count.setLong(1, (long) parameters.get("tenantId"));
+				try (var rows = count.executeQuery()) {
+					assertThat(rows.next()).isTrue();
+					assertThat(rows.getInt(1)).isEqualTo(2);
+				}
+			}
+			// Execute the real UPDATE, forcing MySQL to reject an out-of-range unsigned count.
+			parameters.put("resourceCount", -1);
+			try {
+				invocation.proceed();
+			} catch (Throwable error) {
+				assertThat(NestedExceptionUtils.getMostSpecificCause(error)).isInstanceOfSatisfying(SQLException.class,
+						sql -> assertThat(sql.getErrorCode()).isEqualTo(1264));
+				rejectedSuccess = true;
+				throw error;
+			}
+			throw new AssertionError("MySQL accepted a negative resource count");
 		}
 
 		private record Gate(String key, CyclicBarrier barrier) {

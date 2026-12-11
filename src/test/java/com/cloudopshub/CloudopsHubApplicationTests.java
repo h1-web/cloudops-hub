@@ -10,6 +10,7 @@ import com.cloudopshub.tenant.mapper.TenantMemberMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.PlatformTransactionManager;
 
 @SpringBootTest(properties = {
 		"spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration",
@@ -24,6 +25,9 @@ class CloudopsHubApplicationTests {
 
 	@MockitoBean
 	private SyncJobMapper syncJobMapper;
+
+	@MockitoBean
+	private PlatformTransactionManager transactionManager;
 
 	@MockitoBean
 	private PlatformUserMapper platformUserMapper;

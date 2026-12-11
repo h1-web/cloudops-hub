@@ -21,6 +21,10 @@ class CloudResourceBatchWriter {
 
 	@Transactional(propagation = Propagation.REQUIRES_NEW)
 	public void write(long tenantId, long cloudAccountId, List<VmInstanceSnapshot> snapshots) {
+		writeObservations(tenantId, cloudAccountId, snapshots);
+	}
+
+	void writeObservations(long tenantId, long cloudAccountId, List<VmInstanceSnapshot> snapshots) {
 		for (VmInstanceSnapshot snapshot : snapshots) {
 			LocalDateTime observedAt = LocalDateTime.ofInstant(snapshot.observedAt().truncatedTo(ChronoUnit.MICROS),
 					ZoneOffset.UTC);

@@ -1,9 +1,12 @@
 package com.cloudopshub.sync.service;
 
+import java.util.List;
+
 import com.cloudopshub.cloudaccount.service.CloudAccountNotFoundException;
 import com.cloudopshub.cloudaccount.service.CloudAccountService;
 import com.cloudopshub.common.persistence.MySqlDuplicateKey;
 import com.cloudopshub.sync.mapper.SyncJobMapper;
+import com.cloudopshub.sync.mapper.SyncJobMapper.SyncJobResultRow;
 import com.cloudopshub.sync.mapper.SyncJobMapper.SyncJobRow;
 import com.cloudopshub.tenant.service.TenantMemberService;
 import org.springframework.dao.DuplicateKeyException;
@@ -44,5 +47,11 @@ public class SyncJobService {
 	}
 
 	public record Submission(SyncJobRow job, boolean created) {
+	}
+
+	@Transactional(readOnly = true)
+	public List<SyncJobResultRow> listRecent(long tenantId, long userId, int limit) {
+		members.requireMemberRole(tenantId, userId);
+		return jobs.listRecent(tenantId, limit);
 	}
 }

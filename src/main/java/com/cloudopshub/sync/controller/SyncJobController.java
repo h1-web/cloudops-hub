@@ -4,21 +4,26 @@ import java.util.regex.Pattern;
 
 import com.cloudopshub.cloudaccount.service.CloudAccountNotFoundException;
 import com.cloudopshub.identity.security.PlatformUserDetails;
+import com.cloudopshub.sync.dto.SyncJobListResponse;
 import com.cloudopshub.sync.dto.SyncJobResponse;
 import com.cloudopshub.sync.service.SyncJobService;
 import com.cloudopshub.tenant.service.TenantAdminRequiredException;
+import com.cloudopshub.tenant.service.TenantMembershipRequiredException;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import static com.cloudopshub.common.web.ApiQueryParameters.parseId;
+import static com.cloudopshub.common.web.ApiQueryParameters.parseLimit;
 
 @RestController
 public class SyncJobController {
@@ -52,6 +57,30 @@ public class SyncJobController {
 		var submission = jobs.submit(tenant, account, caller.userId(), keys.get(0));
 		HttpStatus status = submission.created() ? HttpStatus.CREATED : HttpStatus.OK;
 		return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(SyncJobResponse.from(submission.job()));
+	}
+
+	@GetMapping("/api/v1/tenants/{tenantId}/sync-jobs")
+	public ResponseEntity<?> list(@PathVariable("tenantId") String tenantId,
+			@RequestParam(name = "limit", required = false) String limit, Authentication authentication) {
+		var caller = PlatformUserDetails.authenticatedUser(authentication).orElse(null);
+		if (caller == null) {
+			return error(HttpStatus.UNAUTHORIZED, "AUTHENTICATION_REQUIRED", "需要已认证的调用方身份");
+		}
+		Long tenant = parseId(tenantId);
+		if (tenant == null) {
+			return error(HttpStatus.BAD_REQUEST, "INVALID_TENANT_ID", "租户 ID 必须是有效的正整数");
+		}
+		int pageSize = parseLimit(limit);
+		if (pageSize == 0) {
+			return error(HttpStatus.BAD_REQUEST, "INVALID_QUERY_PARAMETERS", "同步任务列表分页参数无效");
+		}
+		return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+				.body(SyncJobListResponse.from(jobs.listRecent(tenant, caller.userId(), pageSize)));
+	}
+
+	@ExceptionHandler(TenantMembershipRequiredException.class)
+	ResponseEntity<ApiError> membershipRequired() {
+		return error(HttpStatus.FORBIDDEN, "TENANT_MEMBERSHIP_REQUIRED", "无权访问目标租户");
 	}
 
 	@ExceptionHandler(TenantAdminRequiredException.class)

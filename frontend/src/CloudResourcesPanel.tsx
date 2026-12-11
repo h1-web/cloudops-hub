@@ -18,7 +18,8 @@ const utcTime = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 })
 
-export function CloudResourcesPanel({ tenantId, onSessionExpired, accountRevision }: Props & { accountRevision: number }) {
+export function CloudResourcesPanel({ tenantId, onSessionExpired, accountRevision, refreshRevision }:
+  Props & { accountRevision: number; refreshRevision: number }) {
   const [draft, setDraft] = useState<FilterDraft>(emptyDraft)
   const [regionInvalid, setRegionInvalid] = useState(false)
   const [query, setQuery] = useState<{ version: number; filters: CloudResourceFilters }>({ version: 0, filters: {} })
@@ -127,7 +128,8 @@ export function CloudResourcesPanel({ tenantId, onSessionExpired, accountRevisio
           <button className="session-button" type="button" onClick={clearFilters}>清空筛选</button>
         </div>
       </form>
-      <CloudResourceList key={query.version} tenantId={tenantId} filters={query.filters} onSessionExpired={onSessionExpired} />
+      <CloudResourceList key={`${query.version}:${refreshRevision}`} tenantId={tenantId}
+        filters={query.filters} onSessionExpired={onSessionExpired} />
     </section>
   )
 }

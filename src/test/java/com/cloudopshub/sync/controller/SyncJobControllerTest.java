@@ -2,6 +2,7 @@ package com.cloudopshub.sync.controller;
 
 import java.sql.SQLException;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.AccountReference;
@@ -11,6 +12,7 @@ import com.cloudopshub.identity.security.PasswordHashConfiguration;
 import com.cloudopshub.identity.security.PlatformUserDetails;
 import com.cloudopshub.identity.service.PlatformUserService;
 import com.cloudopshub.sync.mapper.SyncJobMapper;
+import com.cloudopshub.sync.mapper.SyncJobMapper.SyncJobResultRow;
 import com.cloudopshub.sync.mapper.SyncJobMapper.SyncJobRow;
 import com.cloudopshub.sync.service.SyncJobService;
 import com.cloudopshub.tenant.entity.TenantMember;
@@ -41,6 +43,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -51,6 +54,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({SyncJobService.class, TenantMemberService.class, ApiSecurityConfiguration.class, PasswordHashConfiguration.class})
 class SyncJobControllerTest {
 	private static final String ENDPOINT = "/api/v1/tenants/{tenantId}/cloud-accounts/{cloudAccountId}/sync-jobs";
+	private static final String LIST_ENDPOINT = "/api/v1/tenants/{tenantId}/sync-jobs";
 	private static final long TENANT = 9007199254740993L;
 	private static final long ACCOUNT = 9007199254740992L;
 	private static final long CALLER = 7L;
@@ -109,6 +113,32 @@ class SyncJobControllerTest {
 		error(mvc.perform(request().with(user("untrusted")).with(csrf().asHeader())), 401, "AUTHENTICATION_REQUIRED");
 		error(mvc.perform(request().with(user(USER)).header("Idempotency-Key", KEY)), 403, "CSRF_INVALID");
 		verifyNoInteractions(members, accounts, jobs);
+	}
+
+	@Test
+	void memberCanListResultsAndIdsStayStrings() throws Exception {
+		stubRole(TenantRole.MEMBER);
+		var time = LocalDateTime.parse("2026-12-11T05:01:02.123456");
+		when(jobs.listRecent(TENANT, 20)).thenReturn(List.of(
+				new SyncJobResultRow(9007199254740995L, TENANT, ACCOUNT, CALLER, "FAILED", time, time,
+						time.plusSeconds(1), null, "CLOUD_READ_FAILED")));
+		mvc.perform(get(LIST_ENDPOINT, TENANT).with(user(USER)).param("userId", "123"))
+				.andExpect(status().isOk()).andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+				.andExpect(content().json("""
+						{"items":[{"syncJobId":"9007199254740995","tenantId":"9007199254740993",
+						"cloudAccountId":"9007199254740992","requestedByUserId":"7","status":"FAILED",
+						"createdAt":"2026-12-11T05:01:02.123456Z","startedAt":"2026-12-11T05:01:02.123456Z",
+						"finishedAt":"2026-12-11T05:01:03.123456Z","resourceCount":null,"failureCode":"CLOUD_READ_FAILED"}]}
+						""", JsonCompareMode.STRICT));
+	}
+
+	@Test
+	void invalidAndUnauthorizedListsDoNotQueryJobs() throws Exception {
+		error(mvc.perform(get(LIST_ENDPOINT, "0").header("X-User-Id", CALLER)), 401, "AUTHENTICATION_REQUIRED");
+		error(mvc.perform(get(LIST_ENDPOINT, "0").with(user(USER))), 400, "INVALID_TENANT_ID");
+		error(mvc.perform(get(LIST_ENDPOINT, TENANT).with(user(USER)).param("limit", "101")), 400, "INVALID_QUERY_PARAMETERS");
+		error(mvc.perform(get(LIST_ENDPOINT, TENANT).with(user(USER))), 403, "TENANT_MEMBERSHIP_REQUIRED");
+		verifyNoInteractions(accounts, jobs);
 	}
 
 	@ParameterizedTest

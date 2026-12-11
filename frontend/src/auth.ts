@@ -28,6 +28,17 @@ export type CloudResource = {
 export type CloudResourceFilters = { cloudAccountId?: string; region?: string; status?: CloudResource['status'] }
 type CloudResourceQuery = CloudResourceFilters & { beforeId?: string }
 type CloudResourcePage = { items: CloudResource[]; nextCursor: string | null }
+const syncJobStatuses = ['PENDING', 'RUNNING', 'SUCCEEDED', 'FAILED'] as const
+export type SyncJob = {
+  syncJobId: string
+  tenantId: string
+  cloudAccountId: string
+  status: typeof syncJobStatuses[number]
+  createdAt: string
+  finishedAt: string | null
+  resourceCount: number | null
+  failureCode: string | null
+}
 
 type CsrfToken = { headerName: string; token: string }
 
@@ -137,6 +148,17 @@ export async function submitSyncJob(tenantId: string, cloudAccountId: string, ke
     || job.cloudAccountId !== cloudAccountId || typeof job.syncJobId !== 'string') {
     throw new Error('Unexpected sync job submission response')
   }
+}
+
+export async function readSyncJobs(tenantId: string, signal: AbortSignal): Promise<SyncJob[]> {
+  const response = await apiRequest(`/tenants/${encodeURIComponent(tenantId)}/sync-jobs`, { signal })
+  const page: { items: SyncJob[] } = await response.json()
+  if (!Array.isArray(page?.items) || page.items.some((job) => job?.tenantId !== tenantId
+    || typeof job.syncJobId !== 'string' || typeof job.cloudAccountId !== 'string'
+    || !syncJobStatuses.includes(job.status))) {
+    throw new Error('Unexpected sync job list response')
+  }
+  return page.items
 }
 
 export async function readCloudResources(tenantId: string, { cloudAccountId, region, status, beforeId }: CloudResourceQuery,

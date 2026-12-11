@@ -29,13 +29,25 @@ public class CloudResourceImportService {
 	/** Imports observations for a trusted operator and returns the number of snapshots read. */
 	@Transactional(propagation = Propagation.NOT_SUPPORTED)
 	public int importVmInstances(long tenantId, long cloudAccountId, long operatorUserId) {
-		tenantMemberService.requireTenantAdmin(tenantId, operatorUserId);
-		var account = cloudAccountService.findAccountReference(tenantId, cloudAccountId)
-				.orElseThrow(CloudAccountNotFoundException::new);
-		List<VmInstanceSnapshot> snapshots = reader.readVmInstances(account);
+		List<VmInstanceSnapshot> snapshots = readVmInstances(tenantId, cloudAccountId, operatorUserId);
 		if (!snapshots.isEmpty()) {
 			writer.write(tenantId, cloudAccountId, snapshots);
 		}
 		return snapshots.size();
+	}
+
+	/** Resolves the recorded operator and account before reading from the provider. */
+	@Transactional(propagation = Propagation.NOT_SUPPORTED)
+	public List<VmInstanceSnapshot> readVmInstances(long tenantId, long cloudAccountId, long operatorUserId) {
+		tenantMemberService.requireTenantAdmin(tenantId, operatorUserId);
+		var account = cloudAccountService.findAccountReference(tenantId, cloudAccountId)
+				.orElseThrow(CloudAccountNotFoundException::new);
+		return reader.readVmInstances(account);
+	}
+
+	/** Writes observations previously read for this tenant and account as part of the caller's transaction. */
+	@Transactional(propagation = Propagation.MANDATORY)
+	public void writeVmInstancesInTransaction(long tenantId, long cloudAccountId, List<VmInstanceSnapshot> snapshots) {
+		writer.writeObservations(tenantId, cloudAccountId, snapshots);
 	}
 }

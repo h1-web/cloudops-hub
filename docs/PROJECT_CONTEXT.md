@@ -10,8 +10,8 @@ CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理后端�
 
 | 产品范围 | 核心场景与验收条件 |
 | --- | --- |
-| 当前已实现 | 已验收真实登录、会话恢复、退出、所属企业列表和角色切换。Day 9 已验收创建企业时同事务写入首位管理员。Day 10 已验收管理员按用户名添加已有用户、重复冲突和越权零写入。Day 12 已验收 `MOCK` 云账号登记和租户内列表。Day 14–15 已验收 `VM_INSTANCE` 导入、查询 API 和工作台资源筛选分页。Day 16 已验收管理员创建 `PENDING` 同步任务。平台用户名全局唯一，同一用户在同一企业最多有一条成员记录。 |
-| 路线图已规划 | Day 17 执行同步任务并更新资源，Day 18 接入执行失败重试，后续完成操作审计。 |
+| 当前已实现 | 已验收真实登录、会话恢复、退出、所属企业列表和角色切换。Day 9 已验收创建企业时同事务写入首位管理员。Day 10 已验收管理员按用户名添加已有用户、重复冲突和越权零写入。Day 12 已验收 `MOCK` 云账号登记和租户内列表。Day 14–15 已验收 `VM_INSTANCE` 导入、查询 API 和工作台资源筛选分页。Day 16–17 已验收任务创建、后台执行、近期结果查询和工作台手动刷新。平台用户名全局唯一，同一用户在同一企业最多有一条成员记录。 |
+| 路线图已规划 | Day 18 接入执行失败重试和进程中断恢复，后续完成操作审计。 |
 | 尚未确定 | 成员邀请和角色修改流程、真实厂商与账号所有权验证、后端凭据引用及资源下线规则留到相应阶段。订单、计费、AI 助手是否纳入产品以及优先级仍待确认。 |
 
 第一周验收覆盖成员模型、受控身份下的角色查询及设计文档。身份与租户阶段已完成真实登录、企业切换、企业创建和添加已有成员的验收。 [路线图](ROADMAP.md) · [第一周验收](PROGRESS.md#第一周交付验收) · [Day 9 验收](PROGRESS.md#day-9--创建企业与首位管理员) · [Day 10 验收](PROGRESS.md#day-10--管理员添加已有企业成员)
@@ -22,13 +22,13 @@ CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理后端�
 | --- | --- |
 | 应用与构建 | [pom.xml](../pom.xml) 声明 Java 17、Spring Boot 4.0.10 和单 Maven 模块。Windows 构建入口为 [mvnw.cmd](../mvnw.cmd)。 |
 | Web | 已声明 Spring MVC、Jakarta Bean Validation 对应的 Spring Boot Starter 和 Actuator。主入口是 [CloudopsHubApplication.java](../src/main/java/com/cloudopshub/CloudopsHubApplication.java)。 |
-| 持久化 | 使用 MySQL Connector/J、MyBatis-Plus 和 Flyway。MySQL 8 测试库已验证 V1–V6，V4 新增模拟云账号表，V5 新增资源表，V6 新增同步任务表。 [V5 迁移](../src/main/resources/db/migration/V5__create_cloud_resource.sql) · [V6 迁移](../src/main/resources/db/migration/V6__create_sync_job.sql) |
+| 持久化 | 使用 MySQL Connector/J、MyBatis-Plus 和 Flyway。隔离 MySQL 8 已应用 V1–V7，V5 新增资源表，V6 新增同步任务表，V7 补充执行结果和查询索引。 [V5 迁移](../src/main/resources/db/migration/V5__create_cloud_resource.sql) · [V6 迁移](../src/main/resources/db/migration/V6__create_sync_job.sql) · [V7 迁移](../src/main/resources/db/migration/V7__add_sync_job_execution_result.sql) |
 | 安全与缓存 | 已实现 Spring Security 服务端会话、CSRF 和 Argon2id 凭据校验，隔离演示账号已通过本机浏览器验收。Redis 留待后续评估。 [决策记录](DECISIONS.md) |
 | 测试 | 有 [Spring 上下文冒烟测试](../src/test/java/com/cloudopshub/CloudopsHubApplicationTests.java)、[Web 层测试](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerTest.java)，以及通过 `mysql-it` 和显式开关启用的 [Web 到 MySQL 集成测试](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerIntegrationTest.java) 与数据层回归。 |
 
 ## 当前架构
 
-当前实现是一个 Maven 模块内的 Spring Boot 单体。`identity` 持有平台用户和调用方身份类型。`tenant` 负责所属企业列表、角色自查、创建企业与首位管理员，以及管理员添加已有成员。`cloudaccount` 负责模拟账号登记、租户内列表和厂商适配。`inventory` 负责内部资源导入和租户内资源查询。`sync` 已实现租户内同步任务创建。MyBatis-Plus 负责持久化访问，Flyway 管理 MySQL 表结构。
+当前实现是一个 Maven 模块内的 Spring Boot 单体。`identity` 持有平台用户和调用方身份类型。`tenant` 负责所属企业列表、角色自查、创建企业与首位管理员，以及管理员添加已有成员。`cloudaccount` 负责模拟账号登记、租户内列表和厂商适配。`inventory` 负责内部资源导入和租户内资源查询。`sync` 负责租户内同步任务创建、后台执行和结果查询。MyBatis-Plus 负责持久化访问，Flyway 管理 MySQL 表结构。
 
 以小林的用户 ID 为 `1001`、甲公司为 `101`、乙公司为 `102` 为例。
 
@@ -165,6 +165,7 @@ Day 11 已确认首版使用模拟云厂商 `MOCK` 和单一资源类型 `VM_INS
 | 查看账号及非敏感元数据 | 允许 | 允许 |
 | 查询、筛选和分页查看云主机 | 允许 | 允许 |
 | 创建待执行同步任务 | 允许 | `403 TENANT_ADMIN_REQUIRED` |
+| 查看本企业近期同步任务 | 允许 | 允许 |
 | 从工作台更新或删除账号、操作主机、触发导入 | 首版未开放 | 首版未开放 |
 
 模拟环境无需密钥，表和接口均不包含凭据字段。真实账号所有权验证及后端凭据引用留到真实厂商接入阶段。届时由后端保存并解析密钥管理服务的引用。引用与密钥均不进入浏览器响应、日志或审计记录。资源下线判定留到同步阶段。
@@ -264,9 +265,9 @@ Day 14 已实现并在隔离 MySQL 上验收资源查询 API，覆盖租户授�
 
 Day 16 的 `POST /api/v1/tenants/{tenantId}/cloud-accounts/{cloudAccountId}/sync-jobs` 创建待执行任务。路径 ID 遵守 [API 共用规则](#api-共用规则)，请求无必需的消息体字段。请求带登录会话、有效 CSRF Token 与一个 `Idempotency-Key` 请求头。键为 1–64 个 ASCII 字母、数字、下划线或连字符，精确区分大小写。工作台每次新操作生成一个键，结果不明时沿用该键重试。
 
-服务端先校验调用方是目标企业管理员，再按 `(tenant_id, id)` 核对云账号归属。发起人取自已认证的服务端身份。V6 的 `sync_job` 存储自增任务 ID、租户 ID、账号 ID、发起人 ID、幂等键、状态及 UTC `DATETIME(6)` 创建时间。复合外键 `(tenant_id, cloud_account_id)` 引用云账号，发起人引用 `platform_user(id)`，两者更新和删除均受限。数据库对 `(tenant_id, cloud_account_id, requested_by_user_id, idempotency_key)` 强制唯一。并发重放读回原任务，任务创建只写入 `PENDING`，执行与资源更新从 Day 17 开始。
+服务端先校验调用方是目标企业管理员，再按 `(tenant_id, id)` 核对云账号归属。发起人取自已认证的服务端身份。V6 的 `sync_job` 存储自增任务 ID、租户 ID、账号 ID、发起人 ID、幂等键、状态及 UTC `DATETIME(6)` 创建时间。复合外键 `(tenant_id, cloud_account_id)` 引用云账号，发起人引用 `platform_user(id)`，两者更新和删除均受限。数据库对 `(tenant_id, cloud_account_id, requested_by_user_id, idempotency_key)` 强制唯一。并发重放读回原任务，任务创建只写入 `PENDING`。
 
-首次创建返回 `201`，同一范围内重放返回 `200` 和同一任务 ID。响应设置 `Cache-Control: no-store`，各 ID 为十进制字符串，`createdAt` 为 UTC ISO 8601。
+首次创建返回 `201 PENDING`，同一范围内重放返回 `200`、同一任务 ID 和查回时的任务状态。响应设置 `Cache-Control: no-store`，各 ID 为十进制字符串，`createdAt` 为 UTC ISO 8601。
 
 ```json
 {"syncJobId":"901","tenantId":"101","cloudAccountId":"501","requestedByUserId":"1001","status":"PENDING","createdAt":"2026-12-11T02:00:00.123456Z"}
@@ -278,6 +279,26 @@ Day 16 的 `POST /api/v1/tenants/{tenantId}/cloud-accounts/{cloudAccountId}/sync
 | `401` | `AUTHENTICATION_REQUIRED`，通过 CSRF 校验后缺少可信会话。 |
 | `403` | `CSRF_INVALID` 对应 CSRF Token 缺失或无效，`TENANT_ADMIN_REQUIRED` 对应目标企业权限不足。 |
 | `404` | `CLOUD_ACCOUNT_NOT_FOUND`，跨企业账号与不存在账号使用相同错误体。 |
+
+## 执行同步任务与查询结果
+
+V7 增加可空字段 `started_at`、`finished_at`、`resource_count` 和 `failure_code`，以及调度索引 `(status, id)` 和租户查询索引 `(tenant_id, id)`。已有 `PENDING` 可直接被领取。执行器默认关闭，设置 `CLOUDOPS_SYNC_EXECUTION_ENABLED=true` 启动 Spring 定时器。每轮按 ID 升序查看最多 20 条候选，默认在上一轮结束 5 秒后再轮询，可通过 `CLOUDOPS_SYNC_EXECUTION_POLL_DELAY` 覆盖。
+
+领取按租户、任务 ID 和 `PENDING` 条件更新为 `RUNNING`，提交后才重新验证记录中的发起人和账号并在事务外读取厂商。批量写入和 `SUCCEEDED` 共享事务。执行失败后独立写入 `FAILED` 和安全失败码。成功空读记为 0，保留此前资源。进程中断后，已提交领取但尚未写入终态的任务保留 `RUNNING`，后续定时轮询只领取 `PENDING`。中断恢复和失败重试由 Day 18 实现。
+
+`GET /api/v1/tenants/{tenantId}/sync-jobs?limit=20` 使用登录会话。目标企业的 `ADMIN` 与 `MEMBER` 均可读取。按目标企业过滤后以任务 ID 降序返回，`limit` 可省略，默认 20、范围 1–100。空列表返回 `200 {"items":[]}`，响应带 `Cache-Control: no-store`。工作台手动刷新同时重取近期任务和当前已应用筛选下的资源首页。
+
+```json
+{"items":[{"syncJobId":"901","tenantId":"101","cloudAccountId":"501","requestedByUserId":"1001","status":"SUCCEEDED","createdAt":"2026-12-11T02:00:00Z","startedAt":"2026-12-11T02:00:01Z","finishedAt":"2026-12-11T02:00:02Z","resourceCount":2,"failureCode":null}]}
+```
+
+各 ID 为十进制字符串，时间为 UTC ISO 8601。未开始或未完成时，相应时间为 `null`。尚无读取结果时 `resourceCount` 为 `null`，若已读取但写入失败则保留观测条数。失败码为 `REQUESTER_NOT_ADMIN`、`CLOUD_ACCOUNT_NOT_FOUND`、`CLOUD_READ_FAILED` 或 `SYNC_EXECUTION_FAILED`。列表只提供公开字段。
+
+| 状态 | 错误码与触发条件 |
+| --- | --- |
+| `400` | 租户 ID 无效返回 `INVALID_TENANT_ID`，页大小无效返回 `INVALID_QUERY_PARAMETERS`。 |
+| `401` | 缺少可信会话返回 `AUTHENTICATION_REQUIRED`。 |
+| `403` | 缺少目标企业成员关系返回 `TENANT_MEMBERSHIP_REQUIRED`，不存在的企业使用同一响应。 |
 
 ## 目标架构
 
