@@ -5,8 +5,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Bean;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
 @Configuration(proxyBeanMethods = false)
 @EnableScheduling
@@ -21,7 +23,14 @@ class SyncJobScheduler {
 		this.runner = runner;
 	}
 
-	@Scheduled(fixedDelayString = "${cloudops.sync.execution.poll-delay:5s}")
+	@Bean
+	ThreadPoolTaskScheduler syncJobTaskScheduler() {
+		var scheduler = new ThreadPoolTaskScheduler();
+		scheduler.setPoolSize(2);
+		return scheduler;
+	}
+
+	@Scheduled(scheduler = "syncJobTaskScheduler", fixedDelayString = "${cloudops.sync.execution.poll-delay:5s}")
 	void runPendingJobs() {
 		for (var job : jobs.findPending(20)) {
 			try {
@@ -31,5 +40,10 @@ class SyncJobScheduler {
 						job.tenantId(), job.id(), exception.getClass().getSimpleName());
 			}
 		}
+	}
+
+	@Scheduled(scheduler = "syncJobTaskScheduler", fixedDelayString = "${cloudops.sync.execution.poll-delay:5s}")
+	void recoverExpiredJobs() {
+		runner.recoverExpired();
 	}
 }

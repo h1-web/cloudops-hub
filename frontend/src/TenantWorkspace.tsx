@@ -1,5 +1,6 @@
 import { Building2, ShieldCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
 import { AuthApiError, readMyTenants, readTenantRole } from './auth'
 import type { MyTenant, TenantRole } from './auth'
 import { AddTenantMemberForm } from './AddTenantMemberForm'
@@ -55,7 +56,8 @@ export function TenantWorkspace({ onSessionExpired }: { onSessionExpired: () => 
         onCreated={(tenantId) => setTenants({ status: 'loading', createdTenantId: tenantId })} />
       {activeTenant && tenants.status === 'ready' ? (
         <>
-          <section className="context-panel" aria-label="企业与角色">
+          <TenantAccessPanel key={`access:${activeTenant.tenantId}`} tenantId={activeTenant.tenantId} onSessionExpired={onSessionExpired}
+            onAccountRegistered={() => setAccountRevision((value) => value + 1)} selector={(
             <div className="context-item">
               <span className="context-icon" aria-hidden="true"><Building2 size={21} /></span>
               <div className="context-content">
@@ -70,11 +72,10 @@ export function TenantWorkspace({ onSessionExpired }: { onSessionExpired: () => 
                 </select>
               </div>
             </div>
-            <TenantAccessPanel key={activeTenant.tenantId} tenantId={activeTenant.tenantId} onSessionExpired={onSessionExpired}
-              onAccountRegistered={() => setAccountRevision((value) => value + 1)} />
-          </section>
-          <SyncJobsPanel key={`jobs:${activeTenant.tenantId}`} tenantId={activeTenant.tenantId} revision={syncRevision}
-            onRefresh={() => setSyncRevision((value) => value + 1)} onSessionExpired={onSessionExpired} />
+            )}>
+            {(canAdmin) => <SyncJobsPanel tenantId={activeTenant.tenantId} revision={syncRevision} canAdmin={canAdmin}
+              onRefresh={() => setSyncRevision((value) => value + 1)} onSessionExpired={onSessionExpired} />}
+          </TenantAccessPanel>
           <CloudResourcesPanel key={activeTenant.tenantId} tenantId={activeTenant.tenantId} accountRevision={accountRevision}
             refreshRevision={syncRevision} onSessionExpired={onSessionExpired} />
         </>
@@ -99,8 +100,9 @@ export function TenantWorkspace({ onSessionExpired }: { onSessionExpired: () => 
   )
 }
 
-function TenantAccessPanel({ tenantId, onSessionExpired, onAccountRegistered }: {
+function TenantAccessPanel({ tenantId, onSessionExpired, onAccountRegistered, selector, children }: {
   tenantId: string; onSessionExpired: () => void; onAccountRegistered: () => void
+  selector: ReactNode; children: (canAdmin: boolean) => ReactNode
 }) {
   const [state, setState] = useState<RoleState>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
@@ -122,6 +124,8 @@ function TenantAccessPanel({ tenantId, onSessionExpired, onAccountRegistered }: 
 
   return (
     <>
+      <section className="context-panel" aria-label="企业与角色">
+      {selector}
       <div className="context-item">
         <span className="context-icon" aria-hidden="true"><ShieldCheck size={22} /></span>
         <div className="context-content">
@@ -155,6 +159,8 @@ function TenantAccessPanel({ tenantId, onSessionExpired, onAccountRegistered }: 
         <CloudAccountsPanel tenantId={tenantId} canRegister={state.status === 'ready' && state.role === 'ADMIN'}
           onSessionExpired={onSessionExpired} onAccountRegistered={onAccountRegistered} />
       )}
+      </section>
+      {children(state.status === 'ready' && state.role === 'ADMIN')}
     </>
   )
 }

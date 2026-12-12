@@ -29,6 +29,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.json.JsonCompareMode;
@@ -55,6 +56,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class SyncJobControllerTest {
 	private static final String ENDPOINT = "/api/v1/tenants/{tenantId}/cloud-accounts/{cloudAccountId}/sync-jobs";
 	private static final String LIST_ENDPOINT = "/api/v1/tenants/{tenantId}/sync-jobs";
+	private static final String RETRY_ENDPOINT = LIST_ENDPOINT + "/{jobId}/retry";
 	private static final long TENANT = 9007199254740993L;
 	private static final long ACCOUNT = 9007199254740992L;
 	private static final long CALLER = 7L;
@@ -121,14 +123,15 @@ class SyncJobControllerTest {
 		var time = LocalDateTime.parse("2026-12-11T05:01:02.123456");
 		when(jobs.listRecent(TENANT, 20)).thenReturn(List.of(
 				new SyncJobResultRow(9007199254740995L, TENANT, ACCOUNT, CALLER, "FAILED", time, time,
-						time.plusSeconds(1), null, "CLOUD_READ_FAILED")));
+						time.plusSeconds(1), null, "CLOUD_READ_FAILED", 1)));
 		mvc.perform(get(LIST_ENDPOINT, TENANT).with(user(USER)).param("userId", "123"))
 				.andExpect(status().isOk()).andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
 				.andExpect(content().json("""
 						{"items":[{"syncJobId":"9007199254740995","tenantId":"9007199254740993",
 						"cloudAccountId":"9007199254740992","requestedByUserId":"7","status":"FAILED",
 						"createdAt":"2026-12-11T05:01:02.123456Z","startedAt":"2026-12-11T05:01:02.123456Z",
-						"finishedAt":"2026-12-11T05:01:03.123456Z","resourceCount":null,"failureCode":"CLOUD_READ_FAILED"}]}
+						"finishedAt":"2026-12-11T05:01:03.123456Z","resourceCount":null,"failureCode":"CLOUD_READ_FAILED",
+						"executionNumber":1,"retryable":true}]}
 						""", JsonCompareMode.STRICT));
 	}
 
@@ -139,6 +142,26 @@ class SyncJobControllerTest {
 		error(mvc.perform(get(LIST_ENDPOINT, TENANT).with(user(USER)).param("limit", "101")), 400, "INVALID_QUERY_PARAMETERS");
 		error(mvc.perform(get(LIST_ENDPOINT, TENANT).with(user(USER))), 403, "TENANT_MEMBERSHIP_REQUIRED");
 		verifyNoInteractions(accounts, jobs);
+	}
+
+	@Test
+	void retryRequiresSessionCsrfAndTenantAdmin() throws Exception {
+		var path = post(RETRY_ENDPOINT, TENANT, ACCOUNT).contentType(MediaType.APPLICATION_JSON).content("{\"executionNumber\":1}");
+		error(mvc.perform(path.with(csrf().asHeader())), 401, "AUTHENTICATION_REQUIRED");
+		error(mvc.perform(post(RETRY_ENDPOINT, TENANT, ACCOUNT).with(user(USER)).contentType(MediaType.APPLICATION_JSON)
+				.content("{\"executionNumber\":1}")), 403, "CSRF_INVALID");
+		stubRole(TenantRole.MEMBER);
+		error(mvc.perform(path.with(user(USER))), 403, "TENANT_ADMIN_REQUIRED");
+		verifyNoInteractions(accounts, jobs);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"{}", "{\"executionNumber\":0}", "{\"executionNumber\":1.0}",
+			"{\"executionNumber\":\"1\"}", "{\"executionNumber\":2147483648}", "{"})
+	void retryRequiresAnIntegerExecutionNumber(String body) throws Exception {
+		error(mvc.perform(post(RETRY_ENDPOINT, TENANT, ACCOUNT).with(user(USER)).with(csrf().asHeader())
+				.contentType(MediaType.APPLICATION_JSON).content(body)), 400, "INVALID_SYNC_JOB_EXECUTION_NUMBER");
+		verifyNoInteractions(members, accounts, jobs);
 	}
 
 	@ParameterizedTest

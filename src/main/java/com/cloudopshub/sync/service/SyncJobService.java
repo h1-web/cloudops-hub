@@ -54,4 +54,18 @@ public class SyncJobService {
 		members.requireMemberRole(tenantId, userId);
 		return jobs.listRecent(tenantId, limit);
 	}
+
+	@Transactional
+	public RetryResult retry(long tenantId, long jobId, long userId, int executionNumber) {
+		members.requireTenantAdmin(tenantId, userId);
+		if (jobs.requeue(tenantId, jobId, executionNumber, SyncJobRetryPolicy.MAX_EXECUTIONS,
+				SyncJobRetryPolicy.RETRYABLE_FAILURES) == 1) {
+			return RetryResult.QUEUED;
+		}
+		return jobs.existsInTenant(tenantId, jobId) ? RetryResult.CONFLICT : RetryResult.NOT_FOUND;
+	}
+
+	public enum RetryResult {
+		QUEUED, CONFLICT, NOT_FOUND
+	}
 }

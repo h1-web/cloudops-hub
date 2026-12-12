@@ -4,17 +4,22 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
-import com.cloudopshub.cloudaccount.service.CloudAccountService;
+import com.cloudopshub.cloudaccount.adapter.CloudInstanceReadException;
+import com.cloudopshub.cloudaccount.adapter.CloudInstanceReadException.Reason;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.AccountReference;
+import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.Status;
+import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.VmInstanceSnapshot;
 import com.cloudopshub.cloudaccount.adapter.MockCloudInstanceReader;
+import com.cloudopshub.cloudaccount.service.CloudAccountService;
 import com.cloudopshub.identity.AuthTestRequests;
 import com.cloudopshub.identity.AuthTestRequests.CsrfSession;
 import com.cloudopshub.identity.mapper.PlatformUserCredentialMapper;
@@ -36,6 +41,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -44,6 +51,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -76,6 +84,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class SyncJobIntegrationTest {
 	private static final String ENDPOINT = "/api/v1/tenants/{tenantId}/cloud-accounts/{cloudAccountId}/sync-jobs";
 	private static final String RESOURCES = "/api/v1/tenants/{tenantId}/resources";
+	private static final String RETRY = "/api/v1/tenants/{tenantId}/sync-jobs/{syncJobId}/retry";
 	private static final String NOT_FOUND = """
 			{"code":"CLOUD_ACCOUNT_NOT_FOUND","message":"云账号不存在"}
 			""";
@@ -347,6 +356,175 @@ class SyncJobIntegrationTest {
 				.andExpect(jsonPath("$.status").value("SUCCEEDED"));
 	}
 
+	@Test
+	void failedReadCanBeRetriedSuccessfullyOnTheSameJob() throws Exception {
+		var calls = new AtomicInteger();
+		doAnswer(invocation -> {
+			if (calls.incrementAndGet() == 1) throw new CloudInstanceReadException(Reason.MOCK_FAILURE, "first test read");
+			return invocation.callRealMethod();
+		}).when(reader).readVmInstances(new AccountReference("MOCK", "mock-acct-a"));
+		long tenant = fixture.tenantA();
+		long id = pending(fixture.accountA(), "retry-original-key");
+		var admin = login(fixture.admin());
+		var before = jobResult(id);
+		runner.run(tenant, id);
+		assertThat(jobResult(id)).containsEntry("status", "FAILED").containsEntry("execution_number", 1)
+				.containsEntry("failure_code", "CLOUD_READ_FAILED");
+		assertThat(resourceRows()).hasSize(1);
+		mvc.perform(retry(admin, tenant, id, 1)).andExpect(status().isOk())
+				.andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+				.andExpect(jsonPath("$.syncJobId").value(Long.toString(id)))
+				.andExpect(jsonPath("$.executionNumber").value(1)).andExpect(jsonPath("$.status").value("PENDING"));
+		assertThat(jobResult(id)).containsEntry("status", "PENDING").containsEntry("execution_number", 1)
+				.containsEntry("created_at", before.get("created_at")).containsEntry("idempotency_key", before.get("idempotency_key"))
+				.containsEntry("started_at", null).containsEntry("finished_at", null).containsEntry("failure_code", null);
+		runner.run(tenant, id);
+		assertThat(jobResult(id)).containsEntry("status", "SUCCEEDED").containsEntry("execution_number", 2)
+				.containsEntry("resource_count", 2L).containsEntry("execution_expires_at", null);
+		assertThat(calls.get()).isEqualTo(2);
+		assertThat(resourceRows()).hasSize(3);
+		mvc.perform(submit(admin, tenant, fixture.accountA(), "retry-original-key")).andExpect(status().isOk())
+				.andExpect(jsonPath("$.syncJobId").value(Long.toString(id))).andExpect(jsonPath("$.status").value("SUCCEEDED"));
+		assertThat(countJobs()).isOne();
+	}
+
+	@Test
+	void concurrentRetryQueuesOnceAndStaleOrUnauthorizedRetryLeavesRowsUnchanged() throws Exception {
+		long tenant = fixture.tenantA();
+		long account = accounts.registerMockAccount(tenant, fixture.admin().id(), "mock-acct-fail", "失败账号").getId();
+		long id = pending(account, "retry-concurrent");
+		runner.run(tenant, id);
+		var admin = login(fixture.admin());
+		var otherSession = login(fixture.admin());
+		var member = login(fixture.member());
+		var outsider = login(fixture.outsider());
+		var failed = jobResult(id);
+		assertError(mvc.perform(retry(member, tenant, id, 1)), 403, "TENANT_ADMIN_REQUIRED");
+		assertError(mvc.perform(retry(outsider, tenant, id, 1)), 403, "TENANT_ADMIN_REQUIRED");
+		assertError(mvc.perform(retry(outsider, fixture.tenantB(), id, 1)), 404, "SYNC_JOB_NOT_FOUND");
+		assertThat(jobResult(id)).isEqualTo(failed);
+		insertBarrier.enableRetry(id);
+		var pool = Executors.newFixedThreadPool(2);
+		try {
+			var a = pool.submit(() -> mvc.perform(retry(admin, tenant, id, 1)).andReturn().getResponse().getStatus());
+			var b = pool.submit(() -> mvc.perform(retry(otherSession, tenant, id, 1)).andReturn().getResponse().getStatus());
+			assertThat(new int[]{a.get(20, TimeUnit.SECONDS), b.get(20, TimeUnit.SECONDS)})
+					.containsExactlyInAnyOrder(200, 409);
+		} finally {
+			pool.shutdownNow();
+			insertBarrier.disableRetry();
+			assertThat(pool.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+		}
+		assertThat(jobResult(id)).containsEntry("status", "PENDING").containsEntry("execution_number", 1);
+		runner.run(tenant, id);
+		var failedAgain = jobResult(id);
+		assertError(mvc.perform(retry(admin, tenant, id, 1)), 409, "SYNC_JOB_NOT_RETRYABLE");
+		assertThat(jobResult(id)).isEqualTo(failedAgain);
+		mvc.perform(retry(admin, tenant, id, 2)).andExpect(status().isOk());
+		runner.run(tenant, id);
+		var exhausted = jobResult(id);
+		assertThat(exhausted).containsEntry("status", "FAILED").containsEntry("execution_number", 3);
+		assertError(mvc.perform(retry(admin, tenant, id, 3)), 409, "SYNC_JOB_NOT_RETRYABLE");
+		assertThat(jobResult(id)).isEqualTo(exhausted);
+		assertThat(countJobs()).isOne();
+	}
+
+	@Test
+	void permissionsFailureCannotBeRequeuedEvenAfterPermissionsAreRestored() throws Exception {
+		long tenant = fixture.tenantA();
+		long id = pending(fixture.accountA(), "retry-permissions");
+		jdbc.update("UPDATE tenant_member SET role = 'MEMBER' WHERE tenant_id = ? AND user_id = ?", tenant, fixture.admin().id());
+		runner.run(tenant, id);
+		jdbc.update("UPDATE tenant_member SET role = 'ADMIN' WHERE tenant_id = ? AND user_id = ?", tenant, fixture.admin().id());
+		var failed = jobResult(id);
+		assertThat(failed).containsEntry("failure_code", "REQUESTER_NOT_ADMIN");
+		assertError(mvc.perform(retry(login(fixture.admin()), tenant, id, 1)), 409, "SYNC_JOB_NOT_RETRYABLE");
+		assertThat(jobResult(id)).isEqualTo(failed);
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void expiredExecutionCannotFinishEvenBeforeTheRecoveryScan(boolean readFails) {
+		long tenant = fixture.tenantA();
+		long id = pending(fixture.accountA(), "expired-before-scan");
+		doAnswer(invocation -> {
+			elapseLease(tenant, id);
+			if (readFails) throw new CloudInstanceReadException(Reason.MOCK_FAILURE, "expired test read");
+			return invocation.callRealMethod();
+		}).when(reader).readVmInstances(new AccountReference("MOCK", "mock-acct-a"));
+		var before = resourceRows();
+		runner.run(tenant, id);
+		assertThat(jobResult(id)).containsEntry("status", "RUNNING").containsEntry("execution_number", 1)
+				.containsEntry("resource_count", null).containsEntry("failure_code", null);
+		assertThat(resourceRows()).isEqualTo(before);
+		runner.recoverExpired();
+		assertThat(jobResult(id)).containsEntry("status", "FAILED").containsEntry("failure_code", "SYNC_EXECUTION_INTERRUPTED");
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void expiredWorkerCannotWriteResourcesOrFailTheNewExecution(boolean oldReadFails) throws Exception {
+		long tenant = fixture.tenantA();
+		long id = pending(fixture.accountA(), "retry-expired");
+		var oldEntered = new CountDownLatch(1);
+		var oldRelease = new CountDownLatch(1);
+		var newEntered = new CountDownLatch(1);
+		var newRelease = new CountDownLatch(1);
+		var calls = new AtomicInteger();
+		doAnswer(invocation -> {
+			if (calls.incrementAndGet() == 1) {
+				oldEntered.countDown();
+				assertThat(oldRelease.await(12, TimeUnit.SECONDS)).isTrue();
+				if (oldReadFails) throw new CloudInstanceReadException(Reason.MOCK_FAILURE, "late test read");
+				return List.of(new VmInstanceSnapshot("vm-stale-execution", "Old result", "mock-cn-north", Status.RUNNING, Instant.now()));
+			}
+			newEntered.countDown();
+			assertThat(newRelease.await(12, TimeUnit.SECONDS)).isTrue();
+			return invocation.callRealMethod();
+		}).when(reader).readVmInstances(new AccountReference("MOCK", "mock-acct-a"));
+		var admin = login(fixture.admin());
+		var before = resourceRows();
+		var pool = Executors.newFixedThreadPool(2);
+		try {
+			var first = pool.submit(() -> runner.run(tenant, id));
+			assertThat(oldEntered.await(10, TimeUnit.SECONDS)).isTrue();
+			runner.recoverExpired();
+			assertThat(jobResult(id)).containsEntry("status", "RUNNING").containsEntry("execution_number", 1);
+			elapseLease(tenant, id);
+			runner.recoverExpired();
+			assertThat(jobResult(id)).containsEntry("status", "FAILED").containsEntry("failure_code", "SYNC_EXECUTION_INTERRUPTED");
+			mvc.perform(retry(admin, tenant, id, 1)).andExpect(status().isOk());
+			var second = pool.submit(() -> runner.run(tenant, id));
+			assertThat(newEntered.await(10, TimeUnit.SECONDS)).isTrue();
+			oldRelease.countDown();
+			first.get(10, TimeUnit.SECONDS);
+			assertThat(jobResult(id)).containsEntry("status", "RUNNING").containsEntry("execution_number", 2)
+					.containsEntry("failure_code", null);
+			assertThat(resourceRows()).isEqualTo(before);
+			newRelease.countDown();
+			second.get(10, TimeUnit.SECONDS);
+			assertThat(jobResult(id)).containsEntry("status", "SUCCEEDED").containsEntry("execution_number", 2);
+			assertThat(resourceRows()).hasSize(3).noneMatch(row -> "vm-stale-execution".equals(row.get("external_resource_id")));
+		} finally {
+			oldRelease.countDown();
+			newRelease.countDown();
+			pool.shutdownNow();
+			assertThat(pool.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+		}
+	}
+
+	private void elapseLease(long tenantId, long id) {
+		assertThat(jdbc.update("""
+				UPDATE sync_job SET execution_expires_at = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND
+				WHERE tenant_id = ? AND id = ? AND status = 'RUNNING'
+				""", tenantId, id)).isOne();
+	}
+
+	private static MockHttpServletRequestBuilder retry(CsrfSession session, long tenant, long id, int number) {
+		return post(RETRY, tenant, id).session(session.session()).header(session.headerName(), session.token())
+				.contentType(MediaType.APPLICATION_JSON).content("{\"executionNumber\":" + number + "}");
+	}
+
 	private long pending(long accountId, String key) {
 		jobs.insertPending(fixture.tenantA(), accountId, fixture.admin().id(), key);
 		return jobs.selectByRequestForShare(fixture.tenantA(), accountId, fixture.admin().id(), key).id();
@@ -413,6 +591,7 @@ class SyncJobIntegrationTest {
 	@Intercepts(@Signature(type = Executor.class, method = "update", args = {MappedStatement.class, Object.class}))
 	static class InsertBarrier implements Interceptor {
 		private volatile Gate gate;
+		private volatile RetryGate retryGate;
 		private volatile long failSuccessFor;
 		private volatile boolean rejectedSuccess;
 
@@ -424,9 +603,22 @@ class SyncJobIntegrationTest {
 			gate = null;
 		}
 
+		void enableRetry(long id) {
+			retryGate = new RetryGate(id, new CyclicBarrier(2));
+		}
+
+		void disableRetry() {
+			retryGate = null;
+		}
+
 		@Override
 		public Object intercept(Invocation invocation) throws Throwable {
 			var statement = (MappedStatement) invocation.getArgs()[0];
+			var retry = retryGate;
+			if (retry != null && statement.getId().equals(SyncJobMapper.class.getName() + ".requeue")
+					&& Long.valueOf(retry.id()).equals(((Map<?, ?>) invocation.getArgs()[1]).get("id"))) {
+				retry.barrier().await(10, TimeUnit.SECONDS);
+			}
 			if (failSuccessFor != 0 && statement.getId().equals(SyncJobMapper.class.getName() + ".succeed")
 					&& Long.valueOf(failSuccessFor).equals(((Map<?, ?>) invocation.getArgs()[1]).get("id"))) {
 				return rejectSuccessUpdate(invocation);
@@ -468,6 +660,9 @@ class SyncJobIntegrationTest {
 		}
 
 		private record Gate(String key, CyclicBarrier barrier) {
+		}
+
+		private record RetryGate(long id, CyclicBarrier barrier) {
 		}
 	}
 }

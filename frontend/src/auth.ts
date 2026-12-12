@@ -38,6 +38,8 @@ export type SyncJob = {
   finishedAt: string | null
   resourceCount: number | null
   failureCode: string | null
+  executionNumber: number
+  retryable: boolean
 }
 
 type CsrfToken = { headerName: string; token: string }
@@ -155,10 +157,23 @@ export async function readSyncJobs(tenantId: string, signal: AbortSignal): Promi
   const page: { items: SyncJob[] } = await response.json()
   if (!Array.isArray(page?.items) || page.items.some((job) => job?.tenantId !== tenantId
     || typeof job.syncJobId !== 'string' || typeof job.cloudAccountId !== 'string'
-    || !syncJobStatuses.includes(job.status))) {
+    || !syncJobStatuses.includes(job.status) || !Number.isInteger(job.executionNumber)
+    || job.executionNumber < 0 || typeof job.retryable !== 'boolean')) {
     throw new Error('Unexpected sync job list response')
   }
   return page.items
+}
+
+export async function retrySyncJob(tenantId: string, job: SyncJob, signal: AbortSignal): Promise<void> {
+  const response = await apiRequest(`/tenants/${encodeURIComponent(tenantId)}/sync-jobs/${encodeURIComponent(job.syncJobId)}/retry`, {
+    method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json', ...await csrfHeaders(signal) },
+    body: JSON.stringify({ executionNumber: job.executionNumber }),
+  })
+  const result = await response.json()
+  if (result?.syncJobId !== job.syncJobId || result.executionNumber !== job.executionNumber || result.status !== 'PENDING') {
+    throw new Error('Unexpected sync job retry response')
+  }
 }
 
 export async function readCloudResources(tenantId: string, { cloudAccountId, region, status, beforeId }: CloudResourceQuery,
