@@ -1,5 +1,6 @@
 package com.cloudopshub;
 
+import com.cloudopshub.audit.mapper.AuditLogMapper;
 import com.cloudopshub.cloudaccount.mapper.CloudAccountMapper;
 import com.cloudopshub.identity.mapper.PlatformUserMapper;
 import com.cloudopshub.identity.mapper.PlatformUserCredentialMapper;
@@ -17,6 +18,9 @@ import org.springframework.transaction.PlatformTransactionManager;
 		"spring.flyway.enabled=false"
 })
 class CloudopsHubApplicationTests {
+	@MockitoBean
+	private AuditLogMapper auditLogMapper;
+
 	@MockitoBean
 	private CloudAccountMapper cloudAccountMapper;
 

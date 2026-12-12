@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Optional;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.cloudopshub.audit.entity.AuditEvent;
+import com.cloudopshub.audit.service.AuditLogWriter;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.AccountReference;
 import com.cloudopshub.cloudaccount.entity.CloudAccount;
 import com.cloudopshub.cloudaccount.mapper.CloudAccountMapper;
@@ -22,10 +24,12 @@ public class CloudAccountService {
 
 	private final CloudAccountMapper mapper;
 	private final TenantMemberService tenantMemberService;
+	private final AuditLogWriter audit;
 
-	public CloudAccountService(CloudAccountMapper mapper, TenantMemberService tenantMemberService) {
+	public CloudAccountService(CloudAccountMapper mapper, TenantMemberService tenantMemberService, AuditLogWriter audit) {
 		this.mapper = mapper;
 		this.tenantMemberService = tenantMemberService;
+		this.audit = audit;
 	}
 
 	@Transactional
@@ -40,13 +44,16 @@ public class CloudAccountService {
 		account.setCreatedAt(now);
 		account.setUpdatedAt(now);
 		try {
-			mapper.insert(account);
+			if (mapper.insert(account) != 1 || account.getId() == null) {
+				throw new IllegalStateException("Cloud account insert did not return an ID");
+			}
 		} catch (DuplicateKeyException exception) {
 			if (MySqlDuplicateKey.matches(exception, "uk_cloud_account_tenant_provider_external")) {
 				throw new CloudAccountAlreadyExistsException(exception);
 			}
 			throw exception;
 		}
+		audit.append(AuditEvent.cloudAccountRegistered(tenantId, callerId, account.getId()));
 		return account;
 	}
 

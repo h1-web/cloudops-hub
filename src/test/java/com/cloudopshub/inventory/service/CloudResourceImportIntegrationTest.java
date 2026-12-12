@@ -102,6 +102,7 @@ class CloudResourceImportIntegrationTest {
 			return;
 		}
 		transactions.executeWithoutResult(status -> {
+			jdbc.update("DELETE FROM audit_log WHERE tenant_id IN (?, ?)", fixture.tenantA(), fixture.tenantB());
 			jdbc.update("DELETE FROM cloud_resource WHERE tenant_id IN (?, ?)", fixture.tenantA(), fixture.tenantB());
 			jdbc.update("DELETE FROM cloud_account WHERE tenant_id IN (?, ?)", fixture.tenantA(), fixture.tenantB());
 			jdbc.update("DELETE FROM tenant_member WHERE tenant_id IN (?, ?)", fixture.tenantA(), fixture.tenantB());

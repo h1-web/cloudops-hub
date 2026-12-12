@@ -94,6 +94,12 @@ class CloudAccountIntegrationTest {
 					(rs, row) -> rs.getObject(1, LocalDateTime.class).toInstant(ZoneOffset.UTC),
 					fixture.tenantA(), Long.parseLong(original.id()));
 			assertThat(stored).isEqualTo(created);
+			assertThat(jdbc.queryForList("""
+					SELECT action, actor_type, actor_user_id, execution_number, outcome
+					FROM audit_log WHERE tenant_id = ? AND target_type = 'CLOUD_ACCOUNT' AND target_id = ?
+					""", fixture.tenantA(), Long.parseLong(original.id())))
+					.containsExactly(java.util.Map.of("action", "CLOUD_ACCOUNT_REGISTERED", "actor_type", "USER",
+							"actor_user_id", fixture.adminA().id(), "execution_number", 0, "outcome", "SUCCEEDED"));
 
 			register(logIn(fixture.adminB()), fixture.tenantB(), "Account-A", "乙公司账号");
 			assertThat(count(fixture.tenantB(), "Account-A")).isEqualTo(1);
@@ -180,6 +186,7 @@ class CloudAccountIntegrationTest {
 			long adminA = fixture.adminA().id();
 			long memberA = fixture.memberA().id();
 			long adminB = fixture.adminB().id();
+			jdbc.update("DELETE FROM audit_log WHERE tenant_id IN (?, ?)", fixture.tenantA(), fixture.tenantB());
 			jdbc.update("DELETE FROM cloud_account WHERE tenant_id IN (?, ?)", fixture.tenantA(), fixture.tenantB());
 			jdbc.update("DELETE FROM tenant_member WHERE tenant_id IN (?, ?) AND user_id IN (?, ?, ?)",
 					fixture.tenantA(), fixture.tenantB(), adminA, memberA, adminB);

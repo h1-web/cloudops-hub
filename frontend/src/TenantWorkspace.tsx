@@ -1,9 +1,10 @@
 import { Building2, ShieldCheck } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { AuthApiError, readMyTenants, readTenantRole } from './auth'
 import type { MyTenant, TenantRole } from './auth'
 import { AddTenantMemberForm } from './AddTenantMemberForm'
+import { AuditLogsPanel } from './AuditLogsPanel'
 import { CloudAccountsPanel } from './CloudAccountsPanel'
 import { CloudResourcesPanel } from './CloudResourcesPanel'
 import { CreateTenantForm } from './CreateTenantForm'
@@ -11,7 +12,9 @@ import { SyncJobsPanel } from './SyncJobsPanel'
 
 type TenantListState = { status: 'loading' | 'failed'; createdTenantId?: string }
   | { status: 'ready'; items: MyTenant[]; selectedTenantId?: string }
-type RoleState = { status: 'loading' | 'failed' | 'forbidden' | 'adminDenied' } | { status: 'ready'; role: TenantRole }
+type RoleState = { autoRechecked: boolean } & (
+  { status: 'loading' | 'failed' | 'forbidden' | 'adminDenied' } | { status: 'ready'; role: TenantRole }
+)
 
 export function TenantWorkspace({ onSessionExpired }: { onSessionExpired: () => void }) {
   const [tenants, setTenants] = useState<TenantListState>({ status: 'loading' })
@@ -73,11 +76,17 @@ export function TenantWorkspace({ onSessionExpired }: { onSessionExpired: () => 
               </div>
             </div>
             )}>
-            {(canAdmin) => <SyncJobsPanel tenantId={activeTenant.tenantId} revision={syncRevision} canAdmin={canAdmin}
-              onRefresh={() => setSyncRevision((value) => value + 1)} onSessionExpired={onSessionExpired} />}
+            {(canAdmin, onAdminDenied) => (
+              <>
+                <SyncJobsPanel tenantId={activeTenant.tenantId} revision={syncRevision} canAdmin={canAdmin}
+                  onRefresh={() => setSyncRevision((value) => value + 1)} onSessionExpired={onSessionExpired} />
+                {canAdmin && <AuditLogsPanel tenantId={activeTenant.tenantId} onSessionExpired={onSessionExpired}
+                  onAdminDenied={onAdminDenied} />}
+                <CloudResourcesPanel tenantId={activeTenant.tenantId} accountRevision={accountRevision}
+                  refreshRevision={syncRevision} onSessionExpired={onSessionExpired} />
+              </>
+            )}
           </TenantAccessPanel>
-          <CloudResourcesPanel key={activeTenant.tenantId} tenantId={activeTenant.tenantId} accountRevision={accountRevision}
-            refreshRevision={syncRevision} onSessionExpired={onSessionExpired} />
         </>
       ) : (
         <section className="resource-panel" aria-label="所属企业">
@@ -102,25 +111,38 @@ export function TenantWorkspace({ onSessionExpired }: { onSessionExpired: () => 
 
 function TenantAccessPanel({ tenantId, onSessionExpired, onAccountRegistered, selector, children }: {
   tenantId: string; onSessionExpired: () => void; onAccountRegistered: () => void
-  selector: ReactNode; children: (canAdmin: boolean) => ReactNode
+  selector: ReactNode; children: (canAdmin: boolean, onAdminDenied: () => void) => ReactNode
 }) {
-  const [state, setState] = useState<RoleState>({ status: 'loading' })
-  const [attempt, setAttempt] = useState(0)
+  const [state, setState] = useState<RoleState>({ status: 'loading', autoRechecked: false })
+  const canAdmin = state.status === 'ready' && state.role === 'ADMIN'
 
-  useEffect(() => {
+  const onAdminDenied = useCallback(() => {
+    setState((current) => {
+      if (current.status !== 'ready' || current.role !== 'ADMIN') return current
+      return { status: current.autoRechecked ? 'adminDenied' : 'loading', autoRechecked: true }
+    })
+  }, [])
+
+  useLayoutEffect(() => {
+    if (state.status !== 'loading') return
     const request = new AbortController()
+    function complete(next: RoleState) {
+      if (!request.signal.aborted) setState((current) => current === state ? next : current)
+    }
+
     readTenantRole(tenantId, request.signal).then(
-      (role) => {
-        if (!request.signal.aborted) setState({ status: 'ready', role })
-      },
+      (role) => complete({ status: 'ready', role, autoRechecked: state.autoRechecked }),
       (error: unknown) => {
         if (request.signal.aborted) return
         if (error instanceof AuthApiError && error.status === 401) onSessionExpired()
-        else setState({ status: error instanceof AuthApiError && error.status === 403 ? 'forbidden' : 'failed' })
+        else complete({
+          status: error instanceof AuthApiError && error.status === 403 ? 'forbidden' : 'failed',
+          autoRechecked: state.autoRechecked,
+        })
       },
     )
     return () => request.abort()
-  }, [attempt, onSessionExpired, tenantId])
+  }, [state, onSessionExpired, tenantId])
 
   return (
     <>
@@ -141,26 +163,23 @@ function TenantAccessPanel({ tenantId, onSessionExpired, onAccountRegistered, se
             {state.status === 'forbidden' && <span>你无权访问此企业。</span>}
             {(state.status === 'failed' || state.status === 'adminDenied') && (
               <>
-                <span>{state.status === 'adminDenied' ? '你当前没有此企业的管理员权限。' : '无法查询角色。'}</span>
-                <button className="session-button" type="button" onClick={() => {
-                  setState({ status: 'loading' })
-                  setAttempt((value) => value + 1)
-                }}>重试角色查询</button>
+                <span>{state.status === 'adminDenied' ? '管理员操作仍被拒绝，请重新查询角色。' : '无法查询角色。'}</span>
+                <button className="session-button" type="button"
+                  onClick={() => setState({ status: 'loading', autoRechecked: false })}>重试角色查询</button>
               </>
             )}
           </div>
         </div>
       </div>
-      {state.status === 'ready' && state.role === 'ADMIN' && (
-        <AddTenantMemberForm tenantId={tenantId} onSessionExpired={onSessionExpired}
-          onAdminDenied={() => setState({ status: 'adminDenied' })} />
+      {canAdmin && (
+        <AddTenantMemberForm tenantId={tenantId} onSessionExpired={onSessionExpired} onAdminDenied={onAdminDenied} />
       )}
-      {(state.status === 'ready' || state.status === 'adminDenied') && (
-        <CloudAccountsPanel tenantId={tenantId} canRegister={state.status === 'ready' && state.role === 'ADMIN'}
+      {state.status === 'ready' && (
+        <CloudAccountsPanel tenantId={tenantId} canRegister={canAdmin}
           onSessionExpired={onSessionExpired} onAccountRegistered={onAccountRegistered} />
       )}
       </section>
-      {children(state.status === 'ready' && state.role === 'ADMIN')}
+      {state.status === 'ready' && children(canAdmin, onAdminDenied)}
     </>
   )
 }

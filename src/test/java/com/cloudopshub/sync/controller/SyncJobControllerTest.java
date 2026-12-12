@@ -5,6 +5,8 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
+import com.cloudopshub.audit.entity.AuditEvent;
+import com.cloudopshub.audit.service.AuditLogWriter;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.AccountReference;
 import com.cloudopshub.cloudaccount.service.CloudAccountService;
 import com.cloudopshub.identity.security.ApiSecurityConfiguration;
@@ -38,8 +40,11 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
@@ -70,6 +75,7 @@ class SyncJobControllerTest {
 	private final SyncJobService service;
 
 	@MockitoBean private SyncJobMapper jobs;
+	@MockitoBean private AuditLogWriter audit;
 	@MockitoBean private CloudAccountService accounts;
 	@MockitoBean private TenantMemberMapper members;
 	@MockitoBean private PlatformUserService users;
@@ -94,11 +100,27 @@ class SyncJobControllerTest {
 					.with(user(USER)).with(csrf().asHeader()))
 				.andExpect(status().is(created ? 201 : 200)).andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
 				.andExpect(content().json(RESPONSE, JsonCompareMode.STRICT));
-		var order = inOrder(members, accounts, jobs);
+		var order = inOrder(members, accounts, jobs, audit);
 		order.verify(members).selectByTenantAndUser(TENANT, CALLER);
 		order.verify(accounts).findAccountReference(TENANT, ACCOUNT);
 		order.verify(jobs).insertPending(TENANT, ACCOUNT, CALLER, KEY);
 		order.verify(jobs).selectByRequestForShare(TENANT, ACCOUNT, CALLER, KEY);
+		if (created) {
+			order.verify(audit).append(AuditEvent.syncJobCreated(TENANT, 9007199254740995L, CALLER));
+		} else {
+			verifyNoInteractions(audit);
+		}
+	}
+
+	@Test
+	void retryAuditsAuthenticatedCallerSeparatelyFromOriginalRequester() throws Exception {
+		stubRole(TenantRole.ADMIN);
+		when(jobs.requeue(eq(TENANT), eq(ACCOUNT), eq(1), eq(3), anyList())).thenReturn(1);
+		when(jobs.findRequesterUserId(TENANT, ACCOUNT)).thenReturn(99L);
+		mvc.perform(post(RETRY_ENDPOINT, TENANT, ACCOUNT).contentType(MediaType.APPLICATION_JSON)
+				.content("{\"executionNumber\":1,\"actorUserId\":42}").with(user(USER)).with(csrf().asHeader()))
+				.andExpect(status().isOk());
+		verify(audit).append(AuditEvent.syncJobRetried(TENANT, ACCOUNT, CALLER, 99L, 1));
 	}
 
 	@Test

@@ -1,6 +1,6 @@
 # CloudOps Hub 项目上下文
 
-CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理后端。平台将逐步支持企业成员管理、云账号接入、云资源清单、资源同步和操作审计。云账号、资源和同步记录必须有明确的租户归属，关键操作需要可追溯。
+CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理平台。当前工作台支持企业成员管理、模拟云账号登记、资源清单、资源同步和操作审计。云账号、资源、同步任务和审计记录均有明确的租户归属。
 
 学习目标是用真实的业务任务练习需求分析、架构设计、代码阅读、AI 代码审查、调试、测试与交付。每个功能都应能说明调用链、数据归属、失败场景和验收方法。
 
@@ -10,8 +10,8 @@ CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理后端�
 
 | 产品范围 | 核心场景与验收条件 |
 | --- | --- |
-| 当前已实现 | 已验收真实登录、会话恢复、退出、所属企业列表和角色切换。Day 9 已验收创建企业时同事务写入首位管理员。Day 10 已验收管理员按用户名添加已有用户、重复冲突和越权零写入。Day 12 已验收 `MOCK` 云账号登记和租户内列表。Day 14–15 已验收 `VM_INSTANCE` 导入、查询 API 和工作台资源筛选分页。Day 16–18 已验收任务创建、后台执行、近期结果查询、失败重试和中断恢复。平台用户名全局唯一，同一用户在同一企业最多有一条成员记录。 |
-| 路线图已规划 | Day 19 接入操作审计。 |
+| 当前已实现 | 已验收真实登录、会话恢复、退出、所属企业列表和角色切换。Day 9 已验收创建企业时同事务写入首位管理员。Day 10 已验收管理员按用户名添加已有用户、重复冲突和越权零写入。Day 12 已验收 `MOCK` 云账号登记和租户内列表。Day 14–15 已验收 `VM_INSTANCE` 导入、查询 API 和工作台资源筛选分页。Day 16–18 已验收任务创建、后台执行、近期结果查询、失败重试和中断恢复。Day 19 的六类审计写入、管理员分页查询、审计面板、超时恢复和角色复核已通过功能及技术验收。平台用户名全局唯一，同一用户在同一企业最多有一条成员记录。 |
+| 路线图已规划 | Day 20 验收双企业完整业务流程。创建企业和添加成员的审计属于后续扩展。 |
 | 尚未确定 | 成员邀请和角色修改流程、真实厂商与账号所有权验证、后端凭据引用及资源下线规则留到相应阶段。订单、计费、AI 助手是否纳入产品以及优先级仍待确认。 |
 
 第一周验收覆盖成员模型、受控身份下的角色查询及设计文档。身份与租户阶段已完成真实登录、企业切换、企业创建和添加已有成员的验收。 [路线图](ROADMAP.md) · [第一周验收](PROGRESS.md#第一周交付验收) · [Day 9 验收](PROGRESS.md#day-9--创建企业与首位管理员) · [Day 10 验收](PROGRESS.md#day-10--管理员添加已有企业成员)
@@ -22,13 +22,14 @@ CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理后端�
 | --- | --- |
 | 应用与构建 | [pom.xml](../pom.xml) 声明 Java 17、Spring Boot 4.0.10 和单 Maven 模块。Windows 构建入口为 [mvnw.cmd](../mvnw.cmd)。 |
 | Web | 已声明 Spring MVC、Jakarta Bean Validation 对应的 Spring Boot Starter 和 Actuator。主入口是 [CloudopsHubApplication.java](../src/main/java/com/cloudopshub/CloudopsHubApplication.java)。 |
-| 持久化 | 使用 MySQL Connector/J、MyBatis-Plus 和 Flyway。隔离 MySQL 8 已应用 V1–V8，V5 新增资源表，V6 新增同步任务表，V7 补充执行结果和查询索引，V8 记录执行编号和有效期。 [V5 迁移](../src/main/resources/db/migration/V5__create_cloud_resource.sql) · [V6 迁移](../src/main/resources/db/migration/V6__create_sync_job.sql) · [V7 迁移](../src/main/resources/db/migration/V7__add_sync_job_execution_result.sql) · [V8 迁移](../src/main/resources/db/migration/V8__add_sync_job_execution_lease.sql) |
+| 持久化 | 使用 MySQL Connector/J、MyBatis-Plus 和 Flyway。MySQL 8.0.42 隔离环境已验收 V8 → V9 和空库 V1–V9。V5 建立资源表，V6–V8 建立同步任务及其执行结果和有效期，V9 建立审计表。原有数据库服务的实际版本在部署前单独核对。 [V5 迁移](../src/main/resources/db/migration/V5__create_cloud_resource.sql) · [V6 迁移](../src/main/resources/db/migration/V6__create_sync_job.sql) · [V7 迁移](../src/main/resources/db/migration/V7__add_sync_job_execution_result.sql) · [V8 迁移](../src/main/resources/db/migration/V8__add_sync_job_execution_lease.sql) · [V9 迁移](../src/main/resources/db/migration/V9__create_audit_log.sql) |
 | 安全与缓存 | 已实现 Spring Security 服务端会话、CSRF 和 Argon2id 凭据校验，隔离演示账号已通过本机浏览器验收。Redis 留待后续评估。 [决策记录](DECISIONS.md) |
+| 前端 | React、TypeScript、Vite 与 pnpm。工作台使用同源 `/api/v1`。 [前端构建入口](../frontend/package.json) · [Vite 配置](../frontend/vite.config.ts) |
 | 测试 | 有 [Spring 上下文冒烟测试](../src/test/java/com/cloudopshub/CloudopsHubApplicationTests.java)、[Web 层测试](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerTest.java)，以及通过 `mysql-it` 和显式开关启用的 [Web 到 MySQL 集成测试](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerIntegrationTest.java) 与数据层回归。 |
 
 ## 当前架构
 
-当前实现是一个 Maven 模块内的 Spring Boot 单体。`identity` 持有平台用户和调用方身份类型。`tenant` 负责所属企业列表、角色自查、创建企业与首位管理员，以及管理员添加已有成员。`cloudaccount` 负责模拟账号登记、租户内列表和厂商适配。`inventory` 负责内部资源导入和租户内资源查询。`sync` 负责租户内同步任务创建、后台执行和结果查询。MyBatis-Plus 负责持久化访问，Flyway 管理 MySQL 表结构。
+当前实现是一个 Maven 模块内的 Spring Boot 单体。`identity` 持有平台用户和调用方身份类型。`tenant` 负责所属企业列表、角色自查、创建企业与首位管理员，以及管理员添加已有成员。`cloudaccount` 负责模拟账号登记、租户内列表和厂商适配。`inventory` 负责内部资源导入和租户内资源查询。`sync` 负责租户内任务创建、后台执行、结果查询、重试和过期恢复。`audit` 负责追加业务事件和企业管理员分页查询。MyBatis-Plus 负责持久化访问，Flyway 管理 MySQL 表结构。
 
 以小林的用户 ID 为 `1001`、甲公司为 `101`、乙公司为 `102` 为例。
 
@@ -319,9 +320,72 @@ V8 领取时按租户、任务 ID 和 `PENDING` 条件更新为 `RUNNING`，同�
 | `404` | 目标企业内任务不存在，返回 `SYNC_JOB_NOT_FOUND`。跨企业任务 ID 使用同一响应。 |
 | `409` | 状态变化、编号过旧、失败码不可重试或次数耗尽，返回 `SYNC_JOB_NOT_RETRYABLE`。 |
 
+## 操作审计
+
+Day 19 在 `audit` 领域实现了六类业务审计。首版从 V9 生效后的新业务操作开始记录，无历史回填。创建企业和添加成员的审计留作后续扩展，首版也不记录登录、退出和被拒绝的请求。验收状态见 [Day 19 操作审计](PROGRESS.md#day-19--操作审计)。
+
+### 审计表与租户归属
+
+[V9](../src/main/resources/db/migration/V9__create_audit_log.sql) 新建 InnoDB `audit_log` 表，默认字符集为 `utf8mb4`。必填 `tenant_id` 引用 `tenant(id)`，更新和删除均为 `RESTRICT`。操作者、对象和原发起人的 ID 作为历史值保存，写入点通过可信业务上下文确认对象归属。
+
+| 字段 | 类型及语义 |
+| --- | --- |
+| `id`、`tenant_id` | 有符号 `BIGINT`，均必填。`id` 为自增主键。 |
+| `occurred_at` | `DATETIME(6) NOT NULL`，由写入 SQL 通过 `UTC_TIMESTAMP(6)` 赋值。 |
+| `actor_type`、`actor_user_id` | `VARCHAR(8)` 和可空 `BIGINT`。`USER` 必须有正整数用户 ID，`SYSTEM` 的用户 ID 为空。 |
+| `action`、`target_type`、`target_id` | `VARCHAR(40)`、`VARCHAR(24)` 和正整数 `BIGINT`，均必填。对象为 `CLOUD_ACCOUNT` 或 `SYNC_JOB`。 |
+| `outcome`、`reason_code` | `VARCHAR(16)` 和可空 `VARCHAR(40)`。结果为 `SUCCEEDED` 或 `FAILED`，后者必须写入允许的失败原因。 |
+| `requested_by_user_id`、`execution_number` | 可空 `BIGINT` 和 `INT NOT NULL DEFAULT 0`。同步事件保存原发起人，执行结果和重试保存正编号，其他事件用 `0`。 |
+
+`uk_audit_log_event` 对 `(tenant_id, target_type, target_id, action, execution_number)` 强制唯一。分页索引为 `ix_audit_log_tenant_id (tenant_id, id)`。表和写入模型同时约束操作者、对象、动作和结果的组合。普通失败原因允许 `REQUESTER_NOT_ADMIN`、`CLOUD_ACCOUNT_NOT_FOUND`、`CLOUD_READ_FAILED` 和 `SYNC_EXECUTION_FAILED`，中断使用 `SYNC_EXECUTION_INTERRUPTED`。
+
+### 写入链路与事务
+
+`cloudaccount` 和 `sync` 负责业务授权与状态变更，通过 [AuditLogWriter](../src/main/java/com/cloudopshub/audit/service/AuditLogWriter.java) 写入类型化 [AuditEvent](../src/main/java/com/cloudopshub/audit/entity/AuditEvent.java)。写入方法使用 `Propagation.MANDATORY` 加入调用方事务，由 [AuditLogMapper](../src/main/java/com/cloudopshub/audit/mapper/AuditLogMapper.java) 追加审计行。`USER` 使用真实会话中的操作者 ID，定时执行和过期扫描使用 `SYSTEM`。人工重试同时保存实际重试人和任务原发起人，执行前仍复核原发起人的权限。
+
+| 动作 | 操作者 | 写入条件及事务边界 |
+| --- | --- | --- |
+| `CLOUD_ACCOUNT_REGISTERED` | 登记账号的用户 | 账号实际插入并取得 ID 后追加，与账号同事务。 |
+| `SYNC_JOB_CREATED` | 任务创建人 | 只记录首次创建，与 `PENDING` 任务同事务。 |
+| `SYNC_JOB_RETRIED` | 实际发起重试的管理员 | 条件重排影响一行后记录，与重新排队同事务，保存被重试的失败执行编号。 |
+| `SYNC_EXECUTION_SUCCEEDED` | 系统执行器 | 有效执行成功更新终态后记录，资源、状态与审计同事务。 |
+| `SYNC_EXECUTION_FAILED` | 系统执行器 | 在独立失败事务内更新终态并写入审计。 |
+| `SYNC_EXECUTION_INTERRUPTED` | 系统扫描器 | 每条候选独立处理，只有过期更新影响一行时才记录，中断状态与审计同事务。 |
+
+重复登记、同键重放、重试竞争输家和过期旧执行者均不会追加成功审计。审计插入失败会回滚对应事务，HTTP 写入返回 `500 AUDIT_WRITE_FAILED`。同步执行遇到审计写入故障或事务异常时不追加普通失败终态。仍为 `RUNNING` 的任务由执行有效期和后续扫描恢复，每条过期候选独立提交或回滚。审计只保存批准的结构化字段，业务日志只保留必要标识和安全错误类别。 [任务执行器](../src/main/java/com/cloudopshub/sync/service/SyncJobRunner.java) · [审计异常响应](../src/main/java/com/cloudopshub/audit/controller/AuditWriteExceptionHandler.java)
+
+### 审计查询接口
+
+`GET /api/v1/tenants/{tenantId}/audit-logs` 仅允许目标企业的 `ADMIN`。Controller 从已认证的服务端主体取用户 ID，`AuditLogQueryService` 通过 `TenantMemberService.requireTenantAdmin` 校验，再调用审计 Mapper。客户端提交的用户 ID 或角色不参与授权。 [Controller](../src/main/java/com/cloudopshub/audit/controller/AuditLogController.java) · [查询服务](../src/main/java/com/cloudopshub/audit/service/AuditLogQueryService.java)
+
+- 路径 `tenantId` 和可选 `beforeId` 采用无前导零的十进制正整数，范围为 `1` 至 `9223372036854775807`。省略游标查询首页。可选 `limit` 只接受 ASCII 数字，默认 `20`，范围为 `1–100`，显式空值无效。
+- SQL 始终绑定 `tenant_id`，带游标时追加 `id < beforeId`，按 `id DESC` 读取 `limit + 1` 行。存在额外行时，用最后一条实际返回记录的 ID 作为 `nextCursor`。恰好满页但无额外行时游标为 `null`。空页返回 `{"items":[],"nextCursor":null}`。游标只用作当前企业查询的上界，无需查询游标归属或总数。
+- 响应中所有 `BIGINT` ID 均为十进制字符串，浏览器直接传递原字符串。`occurredAt` 使用 UTC ISO 8601。系统事件的 `actorUserId`、云账号登记的 `requestedByUserId`、不涉及执行轮次的 `executionNumber` 和成功事件的 `reasonCode` 各自返回 `null`。只返回响应 DTO 中列出的公开字段。 [响应 DTO](../src/main/java/com/cloudopshub/audit/dto/AuditLogItemResponse.java)
+
+例如 `GET /api/v1/tenants/101/audit-logs?limit=20&beforeId=801` 可以返回以下末页。
+
+```json
+{"items":[{"auditLogId":"800","tenantId":"101","occurredAt":"2026-12-12T02:15:04.123456Z","actorType":"USER","actorUserId":"1002","action":"SYNC_JOB_RETRIED","targetType":"SYNC_JOB","targetId":"901","requestedByUserId":"1001","executionNumber":1,"outcome":"SUCCEEDED","reasonCode":null}],"nextCursor":null}
+```
+
+成功及约定的错误响应均设置 `Cache-Control: no-store`，错误体包含稳定的 `code` 和面向调用方的 `message`。
+
+| 状态 | 错误码与触发条件 |
+| --- | --- |
+| `200` | 管理员查询成功，返回 `items` 和 `nextCursor`。 |
+| `400` | 路径租户 ID 无效返回 `INVALID_TENANT_ID`，游标或页大小无效返回 `INVALID_QUERY_PARAMETERS`。 |
+| `401` | 缺少可信认证身份，返回 `AUTHENTICATION_REQUIRED`。 |
+| `403` | 普通成员、非目标企业成员及不存在的企业统一返回 `TENANT_ADMIN_REQUIRED`。 |
+
+### 工作台审计面板
+
+[工作台](../frontend/src/TenantWorkspace.tsx) 只在服务端确认当前企业角色为 `ADMIN` 后挂载 [审计面板](../frontend/src/AuditLogsPanel.tsx)。面板展示 UTC 时间、操作者、动作、对象、执行编号和结果，重试事件同时显示原发起人。加载更多追加结果，手动刷新回到首页。审计请求有 10 秒等待上限，超时后可在当前企业重试，续页失败保留原记录和游标。首页刷新可取消在途续页，切换企业取消旧请求和计时器，已失效的响应不再更新界面。
+
+审计 `401` 进入会话失效流程。`403` 清空审计数据并让工作台撤下旧管理员入口，然后重新查询服务端角色。确认 `MEMBER` 后继续显示合法的云账号、资源和同步任务读视图。确认失去成员资格后隐藏企业业务内容，保留企业选择器。一轮最多自动复核一次，同一轮再次被拒绝时提供人工重试，防止重复挂载和连续请求。
+
 ## 目标架构
 
-在单个 Maven 模块内按业务领域组织 `com.cloudopshub`。以下是规划中的包和职责。
+在单个 Maven 模块内按业务领域组织 `com.cloudopshub`。以下职责涵盖现有实现和各领域后续演进的边界。
 
 | 包 | 职责 |
 | --- | --- |

@@ -42,6 +42,23 @@ export type SyncJob = {
   retryable: boolean
 }
 
+export type AuditLogItem = {
+  auditLogId: string
+  tenantId: string
+  occurredAt: string
+  actorType: 'USER' | 'SYSTEM'
+  actorUserId: string | null
+  action: string
+  targetType: 'CLOUD_ACCOUNT' | 'SYNC_JOB'
+  targetId: string
+  requestedByUserId: string | null
+  executionNumber: number | null
+  outcome: 'SUCCEEDED' | 'FAILED'
+  reasonCode: string | null
+}
+
+export type AuditLogPage = { items: AuditLogItem[]; nextCursor: string | null }
+
 type CsrfToken = { headerName: string; token: string }
 
 export class AuthApiError extends Error {
@@ -190,6 +207,39 @@ export async function readCloudResources(tenantId: string, { cloudAccountId, reg
     || page.items.some((item) => item?.tenantId !== tenantId || typeof item.resourceId !== 'string'
       || typeof item.cloudAccountId !== 'string' || !Number.isFinite(Date.parse(item.lastSeenAt)))) {
     throw new Error('Unexpected cloud resource response')
+  }
+  return page
+}
+
+function isAuditId(value: unknown): value is string {
+  return typeof value === 'string' && /^[1-9][0-9]{0,18}$/.test(value)
+    && (value.length < 19 || value <= '9223372036854775807')
+}
+
+function isAuditLogItem(value: unknown, tenantId: string): value is AuditLogItem {
+  if (value === null || typeof value !== 'object') return false
+  const item = value as Partial<AuditLogItem>
+  const validActor = item.actorType === 'SYSTEM' ? item.actorUserId === null
+    : item.actorType === 'USER' && isAuditId(item.actorUserId)
+  return item.tenantId === tenantId && isAuditId(item.auditLogId) && isAuditId(item.targetId)
+    && validActor && (item.requestedByUserId === null || isAuditId(item.requestedByUserId))
+    && typeof item.occurredAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(item.occurredAt)
+    && Number.isFinite(Date.parse(item.occurredAt))
+    && typeof item.action === 'string' && item.action.length > 0
+    && (item.targetType === 'CLOUD_ACCOUNT' || item.targetType === 'SYNC_JOB')
+    && (item.executionNumber === null || (typeof item.executionNumber === 'number'
+      && Number.isInteger(item.executionNumber) && item.executionNumber > 0))
+    && (item.outcome === 'SUCCEEDED' || item.outcome === 'FAILED')
+    && (item.reasonCode === null || (typeof item.reasonCode === 'string' && item.reasonCode.length > 0))
+}
+
+export async function readAuditLogs(tenantId: string, beforeId: string | undefined, signal: AbortSignal): Promise<AuditLogPage> {
+  const query = beforeId === undefined ? '' : `?${new URLSearchParams({ beforeId })}`
+  const response = await apiRequest(`/tenants/${encodeURIComponent(tenantId)}/audit-logs${query}`, { signal })
+  const page = await response.json()
+  if (!Array.isArray(page?.items) || page.items.some((item: unknown) => !isAuditLogItem(item, tenantId))
+    || (page.nextCursor !== null && (!isAuditId(page.nextCursor) || page.items.at(-1)?.auditLogId !== page.nextCursor))) {
+    throw new Error('Unexpected audit log response')
   }
   return page
 }

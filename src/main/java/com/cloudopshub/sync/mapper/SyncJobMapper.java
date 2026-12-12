@@ -78,7 +78,8 @@ public interface SyncJobMapper {
 			@Param("failureCode") String failureCode, @Param("resourceCount") Integer resourceCount);
 
 	@Select("""
-			SELECT tenant_id AS tenantId, id, execution_number AS executionNumber FROM sync_job
+			SELECT tenant_id AS tenantId, id, execution_number AS executionNumber, requested_by_user_id AS requestedByUserId
+			FROM sync_job
 			WHERE status = 'RUNNING' AND execution_expires_at <= UTC_TIMESTAMP(6)
 			ORDER BY execution_expires_at, id LIMIT #{limit}
 			""")
@@ -105,6 +106,9 @@ public interface SyncJobMapper {
 	int requeue(@Param("tenantId") long tenantId, @Param("id") long id, @Param("number") int number,
 			@Param("maxExecutions") int maxExecutions, @Param("failureCodes") List<String> failureCodes);
 
+	@Select("SELECT requested_by_user_id FROM sync_job WHERE tenant_id = #{tenantId} AND id = #{id}")
+	long findRequesterUserId(@Param("tenantId") long tenantId, @Param("id") long id);
+
 	@Select("SELECT EXISTS(SELECT 1 FROM sync_job WHERE tenant_id = #{tenantId} AND id = #{id})")
 	boolean existsInTenant(@Param("tenantId") long tenantId, @Param("id") long id);
 
@@ -119,7 +123,7 @@ public interface SyncJobMapper {
 	record PendingJob(long tenantId, long id) {
 	}
 
-	record ExpiredJob(long tenantId, long id, int executionNumber) {
+	record ExpiredJob(long tenantId, long id, int executionNumber, long requestedByUserId) {
 	}
 
 	record ClaimedJob(long cloudAccountId, long requestedByUserId, int executionNumber) {

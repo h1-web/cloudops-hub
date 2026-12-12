@@ -2,6 +2,8 @@ package com.cloudopshub.sync.service;
 
 import java.util.List;
 
+import com.cloudopshub.audit.entity.AuditEvent;
+import com.cloudopshub.audit.service.AuditLogWriter;
 import com.cloudopshub.cloudaccount.service.CloudAccountNotFoundException;
 import com.cloudopshub.cloudaccount.service.CloudAccountService;
 import com.cloudopshub.common.persistence.MySqlDuplicateKey;
@@ -18,11 +20,14 @@ public class SyncJobService {
 	private final TenantMemberService members;
 	private final CloudAccountService accounts;
 	private final SyncJobMapper jobs;
+	private final AuditLogWriter audit;
 
-	public SyncJobService(TenantMemberService members, CloudAccountService accounts, SyncJobMapper jobs) {
+	public SyncJobService(TenantMemberService members, CloudAccountService accounts, SyncJobMapper jobs,
+			AuditLogWriter audit) {
 		this.members = members;
 		this.accounts = accounts;
 		this.jobs = jobs;
+		this.audit = audit;
 	}
 
 	@Transactional
@@ -43,6 +48,9 @@ public class SyncJobService {
 		if (job == null) {
 			throw new IllegalStateException("Sync job missing after submission");
 		}
+		if (created) {
+			audit.append(AuditEvent.syncJobCreated(tenantId, job.id(), job.requestedByUserId()));
+		}
 		return new Submission(job, created);
 	}
 
@@ -60,6 +68,8 @@ public class SyncJobService {
 		members.requireTenantAdmin(tenantId, userId);
 		if (jobs.requeue(tenantId, jobId, executionNumber, SyncJobRetryPolicy.MAX_EXECUTIONS,
 				SyncJobRetryPolicy.RETRYABLE_FAILURES) == 1) {
+			long requesterId = jobs.findRequesterUserId(tenantId, jobId);
+			audit.append(AuditEvent.syncJobRetried(tenantId, jobId, userId, requesterId, executionNumber));
 			return RetryResult.QUEUED;
 		}
 		return jobs.existsInTenant(tenantId, jobId) ? RetryResult.CONFLICT : RetryResult.NOT_FOUND;

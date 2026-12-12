@@ -13,6 +13,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import com.cloudopshub.audit.entity.AuditEvent;
+import com.cloudopshub.audit.entity.AuditEvent.Action;
+import com.cloudopshub.audit.entity.AuditLog;
+import com.cloudopshub.audit.mapper.AuditLogMapper;
+import com.cloudopshub.audit.service.AuditLogWriter;
+import com.cloudopshub.audit.service.AuditWriteException;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReadException;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReadException.Reason;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.AccountReference;
@@ -61,11 +67,13 @@ import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -98,6 +106,7 @@ class SyncJobIntegrationTest {
 	@Autowired private CloudResourceMapper resources;
 	@Autowired private SyncJobMapper jobs;
 	@Autowired private SyncJobRunner runner;
+	@Autowired private AuditLogWriter audit;
 	@MockitoSpyBean private MockCloudInstanceReader reader;
 	@Autowired private JdbcTemplate jdbc;
 	@Autowired private PlatformTransactionManager transactionManager;
@@ -125,6 +134,7 @@ class SyncJobIntegrationTest {
 	void cleanUp() {
 		if (fixture == null) return;
 		new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+			jdbc.update("DELETE FROM audit_log WHERE tenant_id IN (?, ?)", fixture.tenantA(), fixture.tenantB());
 			jdbc.update("DELETE FROM sync_job WHERE tenant_id IN (?, ?)", fixture.tenantA(), fixture.tenantB());
 			jdbc.update("DELETE FROM cloud_resource WHERE tenant_id IN (?, ?)", fixture.tenantA(), fixture.tenantB());
 			jdbc.update("DELETE FROM cloud_account WHERE tenant_id IN (?, ?)", fixture.tenantA(), fixture.tenantB());
@@ -159,6 +169,11 @@ class SyncJobIntegrationTest {
 		assertThat(Long.toString(stored.id())).isEqualTo(responseId);
 		assertThat(stored.createdAt().toInstant(ZoneOffset.UTC).toString()).isEqualTo(responseTime);
 		assertThat(countJobs()).isOne();
+		assertThat(auditEvents(fixture.tenantA(), stored.id())).singleElement().satisfies(row -> assertThat(row)
+				.containsEntry("action", "SYNC_JOB_CREATED").containsEntry("actor_type", "USER")
+				.containsEntry("actor_user_id", fixture.admin().id()).containsEntry("requested_by_user_id", fixture.admin().id())
+				.containsEntry("execution_number", 0).containsEntry("outcome", "SUCCEEDED"));
+		assertThat(auditEvents(fixture.tenantB(), stored.id())).isEmpty();
 		assertThat(resourceRows()).isEqualTo(resourceRowsBefore);
 		assertThat(resourcePage(session)).isEqualTo(before);
 	}
@@ -182,6 +197,9 @@ class SyncJobIntegrationTest {
 		mvc.perform(submit(admin, a, Long.MAX_VALUE, "denied"))
 				.andExpect(status().isNotFound()).andExpect(content().json(NOT_FOUND, JsonCompareMode.STRICT));
 		assertThat(countJobs()).isZero();
+		assertThat(jdbc.queryForObject("""
+				SELECT COUNT(*) FROM audit_log WHERE tenant_id IN (?, ?) AND target_type = 'SYNC_JOB'
+				""", Long.class, fixture.tenantA(), fixture.tenantB())).isZero();
 	}
 
 	@Test
@@ -217,6 +235,8 @@ class SyncJobIntegrationTest {
 			assertThat(Long.toString(stored.id())).isEqualTo(id);
 			assertThat(stored.status()).isEqualTo("PENDING");
 			assertThat(countJobs()).isOne();
+			assertThat(auditEvents(a, stored.id())).extracting(row -> row.get("action"))
+					.containsExactly("SYNC_JOB_CREATED");
 		} finally {
 			executor.shutdownNow();
 			try {
@@ -366,12 +386,18 @@ class SyncJobIntegrationTest {
 		long tenant = fixture.tenantA();
 		long id = pending(fixture.accountA(), "retry-original-key");
 		var admin = login(fixture.admin());
+		members.addMember(tenant, fixture.outsider().id(), TenantRole.ADMIN);
+		var retryAdmin = login(fixture.outsider());
 		var before = jobResult(id);
 		runner.run(tenant, id);
 		assertThat(jobResult(id)).containsEntry("status", "FAILED").containsEntry("execution_number", 1)
 				.containsEntry("failure_code", "CLOUD_READ_FAILED");
 		assertThat(resourceRows()).hasSize(1);
-		mvc.perform(retry(admin, tenant, id, 1)).andExpect(status().isOk())
+		assertThat(auditEvents(tenant, id)).singleElement().satisfies(row -> assertThat(row)
+				.containsEntry("action", "SYNC_EXECUTION_FAILED").containsEntry("actor_type", "SYSTEM")
+				.containsEntry("actor_user_id", null).containsEntry("reason_code", "CLOUD_READ_FAILED")
+				.containsEntry("execution_number", 1).containsEntry("outcome", "FAILED"));
+		mvc.perform(retry(retryAdmin, tenant, id, 1)).andExpect(status().isOk())
 				.andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
 				.andExpect(jsonPath("$.syncJobId").value(Long.toString(id)))
 				.andExpect(jsonPath("$.executionNumber").value(1)).andExpect(jsonPath("$.status").value("PENDING"));
@@ -383,6 +409,13 @@ class SyncJobIntegrationTest {
 				.containsEntry("resource_count", 2L).containsEntry("execution_expires_at", null);
 		assertThat(calls.get()).isEqualTo(2);
 		assertThat(resourceRows()).hasSize(3);
+		var events = auditEvents(tenant, id);
+		assertThat(events).extracting(row -> row.get("action"))
+				.containsExactly("SYNC_EXECUTION_FAILED", "SYNC_JOB_RETRIED", "SYNC_EXECUTION_SUCCEEDED");
+		assertThat(events.get(1)).containsEntry("actor_user_id", fixture.outsider().id())
+				.containsEntry("requested_by_user_id", fixture.admin().id()).containsEntry("execution_number", 1);
+		assertThat(events.get(2)).containsEntry("actor_user_id", null).containsEntry("actor_type", "SYSTEM")
+				.containsEntry("execution_number", 2).containsEntry("outcome", "SUCCEEDED");
 		mvc.perform(submit(admin, tenant, fixture.accountA(), "retry-original-key")).andExpect(status().isOk())
 				.andExpect(jsonPath("$.syncJobId").value(Long.toString(id))).andExpect(jsonPath("$.status").value("SUCCEEDED"));
 		assertThat(countJobs()).isOne();
@@ -427,6 +460,9 @@ class SyncJobIntegrationTest {
 		assertError(mvc.perform(retry(admin, tenant, id, 3)), 409, "SYNC_JOB_NOT_RETRYABLE");
 		assertThat(jobResult(id)).isEqualTo(exhausted);
 		assertThat(countJobs()).isOne();
+		assertThat(auditEvents(tenant, id)).filteredOn(row -> row.get("action").equals("SYNC_JOB_RETRIED"))
+				.extracting(row -> row.get("execution_number")).containsExactly(1, 2);
+		assertThat(auditEvents(fixture.tenantB(), id)).isEmpty();
 	}
 
 	@Test
@@ -457,8 +493,12 @@ class SyncJobIntegrationTest {
 		assertThat(jobResult(id)).containsEntry("status", "RUNNING").containsEntry("execution_number", 1)
 				.containsEntry("resource_count", null).containsEntry("failure_code", null);
 		assertThat(resourceRows()).isEqualTo(before);
+		assertThat(auditEvents(tenant, id)).isEmpty();
 		runner.recoverExpired();
 		assertThat(jobResult(id)).containsEntry("status", "FAILED").containsEntry("failure_code", "SYNC_EXECUTION_INTERRUPTED");
+		runner.recoverExpired();
+		assertThat(auditEvents(tenant, id)).extracting(row -> row.get("action"))
+				.containsExactly("SYNC_EXECUTION_INTERRUPTED");
 	}
 
 	@ParameterizedTest
@@ -501,16 +541,152 @@ class SyncJobIntegrationTest {
 			assertThat(jobResult(id)).containsEntry("status", "RUNNING").containsEntry("execution_number", 2)
 					.containsEntry("failure_code", null);
 			assertThat(resourceRows()).isEqualTo(before);
+			assertThat(auditEvents(tenant, id)).extracting(row -> row.get("action"))
+					.containsExactly("SYNC_EXECUTION_INTERRUPTED", "SYNC_JOB_RETRIED");
 			newRelease.countDown();
 			second.get(10, TimeUnit.SECONDS);
 			assertThat(jobResult(id)).containsEntry("status", "SUCCEEDED").containsEntry("execution_number", 2);
 			assertThat(resourceRows()).hasSize(3).noneMatch(row -> "vm-stale-execution".equals(row.get("external_resource_id")));
+			assertThat(auditEvents(tenant, id)).extracting(row -> row.get("action"))
+					.containsExactly("SYNC_EXECUTION_INTERRUPTED", "SYNC_JOB_RETRIED", "SYNC_EXECUTION_SUCCEEDED");
 		} finally {
 			oldRelease.countDown();
 			newRelease.countDown();
 			pool.shutdownNow();
 			assertThat(pool.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
 		}
+	}
+
+	@Test
+	void auditWriterRequiresAnExistingTransaction() {
+		assertThatThrownBy(() -> audit.append(AuditEvent.cloudAccountRegistered(
+				fixture.tenantA(), fixture.admin().id(), fixture.accountA())))
+				.isInstanceOf(IllegalTransactionStateException.class);
+	}
+
+	@Test
+	void auditInsertFailureRollsBackAccountRegistrationAndJobSubmission() throws Exception {
+		long tenant = fixture.tenantA();
+		long accountCount = jdbc.queryForObject("SELECT COUNT(*) FROM cloud_account WHERE tenant_id = ?", Long.class, tenant);
+		insertBarrier.auditFault = new AuditFault(tenant, Action.CLOUD_ACCOUNT_REGISTERED, null);
+		try {
+			assertThatThrownBy(() -> accounts.registerMockAccount(tenant, fixture.admin().id(), "audit-rollback", "测试账号"))
+					.isInstanceOf(AuditWriteException.class);
+		} finally {
+			insertBarrier.auditFault = null;
+		}
+		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM cloud_account WHERE tenant_id = ?", Long.class, tenant))
+				.isEqualTo(accountCount);
+
+		var admin = login(fixture.admin());
+		insertBarrier.auditFault = new AuditFault(tenant, Action.SYNC_JOB_CREATED, null);
+		try {
+			assertError(mvc.perform(submit(admin, tenant, fixture.accountA(), "audit-rollback")), 500, "AUDIT_WRITE_FAILED");
+		} finally {
+			insertBarrier.auditFault = null;
+		}
+		assertThat(countJobs()).isZero();
+		mvc.perform(submit(admin, tenant, fixture.accountA(), "audit-rollback")).andExpect(status().isCreated());
+	}
+
+	@Test
+	void auditInsertFailureRollsBackRetryAndAllowsTheSameExecutionToBeRetried() throws Exception {
+		long tenant = fixture.tenantA();
+		long account = accounts.registerMockAccount(tenant, fixture.admin().id(), "mock-acct-fail", "读取失败").getId();
+		long id = pending(account, "retry-audit-rollback");
+		runner.run(tenant, id);
+		var before = jobResult(id);
+		var events = auditEvents(tenant, id);
+		var admin = login(fixture.admin());
+		insertBarrier.auditFault = new AuditFault(tenant, Action.SYNC_JOB_RETRIED, id);
+		try {
+			assertError(mvc.perform(retry(admin, tenant, id, 1)), 500, "AUDIT_WRITE_FAILED");
+		} finally {
+			insertBarrier.auditFault = null;
+		}
+		assertThat(jobResult(id)).isEqualTo(before);
+		assertThat(auditEvents(tenant, id)).isEqualTo(events);
+		mvc.perform(retry(admin, tenant, id, 1)).andExpect(status().isOk());
+		assertThat(auditEvents(tenant, id)).extracting(row -> row.get("action"))
+				.containsExactly("SYNC_EXECUTION_FAILED", "SYNC_JOB_RETRIED");
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void terminalAuditFailureRollsBackAndLeaseRecoveryContinuesWithOtherCandidates(boolean readFails) {
+		long tenant = fixture.tenantA();
+		long account = readFails
+				? accounts.registerMockAccount(tenant, fixture.admin().id(), "mock-acct-fail", "读取失败").getId()
+				: fixture.accountA();
+		long id = pending(account, "terminal-audit-rollback");
+		long other = pending(fixture.accountA(), "another-expired");
+		var before = resourceRows();
+		Action terminal = readFails ? Action.SYNC_EXECUTION_FAILED : Action.SYNC_EXECUTION_SUCCEEDED;
+		insertBarrier.auditFault = new AuditFault(tenant, terminal, id);
+		try {
+			assertThatThrownBy(() -> runner.run(tenant, id))
+					.isInstanceOf(AuditWriteException.class).hasRootCauseInstanceOf(SQLException.class);
+		} finally {
+			insertBarrier.auditFault = null;
+		}
+		assertThat(jobResult(id)).containsEntry("status", "RUNNING").containsEntry("execution_number", 1)
+				.containsEntry("failure_code", null).containsEntry("resource_count", null);
+		assertThat(resourceRows()).isEqualTo(before);
+		assertThat(auditEvents(tenant, id)).isEmpty();
+
+		assertThat(jobs.claim(tenant, other, 120)).isOne();
+		elapseLease(tenant, id);
+		elapseLease(tenant, other);
+		insertBarrier.auditFault = new AuditFault(tenant, Action.SYNC_EXECUTION_INTERRUPTED, id);
+		try {
+			runner.recoverExpired();
+		} finally {
+			insertBarrier.auditFault = null;
+		}
+		assertThat(jobResult(id)).containsEntry("status", "RUNNING");
+		assertThat(auditEvents(tenant, id)).isEmpty();
+		assertThat(jobResult(other)).containsEntry("status", "FAILED");
+		assertThat(auditEvents(tenant, other)).extracting(row -> row.get("action"))
+				.containsExactly("SYNC_EXECUTION_INTERRUPTED");
+
+		runner.recoverExpired();
+		assertThat(jobResult(id)).containsEntry("status", "FAILED").containsEntry("failure_code", "SYNC_EXECUTION_INTERRUPTED");
+		assertThat(auditEvents(tenant, id)).extracting(row -> row.get("action"))
+				.containsExactly("SYNC_EXECUTION_INTERRUPTED");
+	}
+
+	@Test
+	void concurrentAndRepeatedRecoveryProduceOnlyOneInterruptedEvent() throws Exception {
+		long tenant = fixture.tenantA();
+		long id = pending(fixture.accountA(), "concurrent-recovery");
+		assertThat(jobs.claim(tenant, id, 120)).isOne();
+		elapseLease(tenant, id);
+		var pool = Executors.newFixedThreadPool(2);
+		insertBarrier.completedExpiryUpdates.set(0);
+		insertBarrier.expiryGate = new RetryGate(id, new CyclicBarrier(2));
+		try {
+			var first = pool.submit(runner::recoverExpired);
+			var second = pool.submit(runner::recoverExpired);
+			first.get(20, TimeUnit.SECONDS);
+			second.get(20, TimeUnit.SECONDS);
+		} finally {
+			insertBarrier.expiryGate = null;
+			pool.shutdownNow();
+			assertThat(pool.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+		}
+		assertThat(insertBarrier.completedExpiryUpdates.get()).isEqualTo(2);
+		runner.recoverExpired();
+		assertThat(jobResult(id)).containsEntry("status", "FAILED");
+		assertThat(auditEvents(tenant, id)).singleElement().satisfies(row -> assertThat(row)
+				.containsEntry("action", "SYNC_EXECUTION_INTERRUPTED").containsEntry("reason_code", "SYNC_EXECUTION_INTERRUPTED")
+				.containsEntry("actor_type", "SYSTEM").containsEntry("actor_user_id", null).containsEntry("execution_number", 1));
+	}
+
+	private List<Map<String, Object>> auditEvents(long tenantId, long id) {
+		return jdbc.queryForList("""
+				SELECT action, actor_type, actor_user_id, requested_by_user_id, outcome, reason_code, execution_number
+				FROM audit_log WHERE tenant_id = ? AND target_type = 'SYNC_JOB' AND target_id = ? ORDER BY id
+				""", tenantId, id);
 	}
 
 	private void elapseLease(long tenantId, long id) {
@@ -580,6 +756,15 @@ class SyncJobIntegrationTest {
 			TestUser admin, TestUser member, TestUser outsider) {
 	}
 
+	private record AuditFault(long tenantId, Action action, Long targetId) {
+		boolean matches(AuditLog row) {
+			return tenantId == row.tenantId() && action == row.action() && (targetId == null || targetId == row.targetId());
+		}
+	}
+
+	private record RetryGate(long id, CyclicBarrier barrier) {
+	}
+
 	@TestConfiguration(proxyBeanMethods = false)
 	static class ConcurrencyConfiguration {
 		@Bean
@@ -592,6 +777,9 @@ class SyncJobIntegrationTest {
 	static class InsertBarrier implements Interceptor {
 		private volatile Gate gate;
 		private volatile RetryGate retryGate;
+		private volatile RetryGate expiryGate;
+		private final AtomicInteger completedExpiryUpdates = new AtomicInteger();
+		private volatile AuditFault auditFault;
 		private volatile long failSuccessFor;
 		private volatile boolean rejectedSuccess;
 
@@ -614,6 +802,22 @@ class SyncJobIntegrationTest {
 		@Override
 		public Object intercept(Invocation invocation) throws Throwable {
 			var statement = (MappedStatement) invocation.getArgs()[0];
+			var fault = auditFault;
+			if (fault != null && statement.getId().equals(AuditLogMapper.class.getName() + ".insert")
+					&& invocation.getArgs()[1] instanceof AuditLog row && fault.matches(row)) {
+				// Execute the actual insert with an invalid target ID so MySQL rejects it.
+				invocation.getArgs()[1] = new AuditLog(row.tenantId(), row.actorType(), row.actorUserId(), row.action(),
+						row.targetType(), -1, row.outcome(), row.reasonCode(), row.requestedByUserId(), row.executionNumber());
+				return invocation.proceed();
+			}
+			var expiry = expiryGate;
+			if (expiry != null && statement.getId().equals(SyncJobMapper.class.getName() + ".expire")
+					&& Long.valueOf(expiry.id()).equals(((Map<?, ?>) invocation.getArgs()[1]).get("id"))) {
+				expiry.barrier().await(10, TimeUnit.SECONDS);
+				var result = invocation.proceed();
+				completedExpiryUpdates.incrementAndGet();
+				return result;
+			}
 			var retry = retryGate;
 			if (retry != null && statement.getId().equals(SyncJobMapper.class.getName() + ".requeue")
 					&& Long.valueOf(retry.id()).equals(((Map<?, ?>) invocation.getArgs()[1]).get("id"))) {
@@ -660,9 +864,6 @@ class SyncJobIntegrationTest {
 		}
 
 		private record Gate(String key, CyclicBarrier barrier) {
-		}
-
-		private record RetryGate(long id, CyclicBarrier barrier) {
 		}
 	}
 }

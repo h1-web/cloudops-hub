@@ -4,6 +4,9 @@ import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import com.cloudopshub.audit.entity.AuditEvent;
+import com.cloudopshub.audit.service.AuditLogWriter;
+import com.cloudopshub.audit.service.AuditWriteException;
 import com.cloudopshub.cloudaccount.entity.CloudAccount;
 import com.cloudopshub.cloudaccount.mapper.CloudAccountMapper;
 import com.cloudopshub.cloudaccount.service.CloudAccountService;
@@ -37,6 +40,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -63,6 +67,8 @@ class CloudAccountControllerTest {
 
 	@MockitoBean
 	private CloudAccountMapper mapper;
+	@MockitoBean
+	private AuditLogWriter audit;
 	@MockitoBean
 	private TenantMemberMapper tenantMemberMapper;
 	@MockitoBean
@@ -101,6 +107,7 @@ class CloudAccountControllerTest {
 		verify(mapper).insert(account.capture());
 		assertThat(account.getValue().getTenantId()).isEqualTo(TENANT_ID);
 		assertThat(account.getValue().getCreatedAt()).isEqualTo(account.getValue().getUpdatedAt());
+		verify(audit).append(AuditEvent.cloudAccountRegistered(TENANT_ID, CALLER_ID, 9007199254740992L));
 	}
 
 	@Test
@@ -203,6 +210,24 @@ class CloudAccountControllerTest {
 				"CLOUD_ACCOUNT_ALREADY_EXISTS");
 		assertThatThrownBy(() -> mockMvc.perform(registration(VALID_INPUT).with(user(CALLER)).with(csrf())))
 				.hasCause(otherKey);
+		verifyNoInteractions(audit);
+	}
+
+	@Test
+	void auditFailureIsReportedWithoutExposingTheCauseOrReturningConflict() throws Exception {
+		stubRole(TenantRole.ADMIN);
+		when(mapper.insert(any(CloudAccount.class))).thenAnswer(invocation -> {
+			invocation.<CloudAccount>getArgument(0).setId(55L);
+			return 1;
+		});
+		doThrow(new AuditWriteException(duplicateKey("audit_log.uk_audit_log_event")))
+				.when(audit).append(AuditEvent.cloudAccountRegistered(TENANT_ID, CALLER_ID, 55L));
+
+		mockMvc.perform(registration(VALID_INPUT).with(user(CALLER)).with(csrf()))
+				.andExpect(status().isInternalServerError()).andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+				.andExpect(content().json("""
+						{"code":"AUDIT_WRITE_FAILED","message":"操作暂时无法完成"}
+						""", JsonCompareMode.STRICT));
 	}
 
 	private void stubRole(TenantRole role) {
