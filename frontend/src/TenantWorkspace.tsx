@@ -1,7 +1,7 @@
 import { Building2, ShieldCheck } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import type { ReactNode } from 'react'
-import { AuthApiError, readMyTenants, readTenantRole } from './auth'
+import { AuthApiError, readMyTenants, readTenantRole, WORKSPACE_REQUEST_TIMEOUT_MS } from './auth'
 import type { MyTenant, TenantRole } from './auth'
 import { AddTenantMemberForm } from './AddTenantMemberForm'
 import { AuditLogsPanel } from './AuditLogsPanel'
@@ -13,7 +13,7 @@ import { SyncJobsPanel } from './SyncJobsPanel'
 type TenantListState = { status: 'loading' | 'failed'; createdTenantId?: string }
   | { status: 'ready'; items: MyTenant[]; selectedTenantId?: string }
 type RoleState = { autoRechecked: boolean } & (
-  { status: 'loading' | 'failed' | 'forbidden' | 'adminDenied' } | { status: 'ready'; role: TenantRole }
+  { status: 'loading' | 'failed' | 'forbidden' | 'adminDenied' | 'timedOut' } | { status: 'ready'; role: TenantRole }
 )
 
 export function TenantWorkspace({ onSessionExpired }: { onSessionExpired: () => void }) {
@@ -126,21 +126,26 @@ function TenantAccessPanel({ tenantId, onSessionExpired, onAccountRegistered, se
   useLayoutEffect(() => {
     if (state.status !== 'loading') return
     const request = new AbortController()
+    const deadline = AbortSignal.timeout(WORKSPACE_REQUEST_TIMEOUT_MS)
+    const signal = AbortSignal.any([request.signal, deadline])
     function complete(next: RoleState) {
       if (!request.signal.aborted) setState((current) => current === state ? next : current)
     }
 
-    readTenantRole(tenantId, request.signal).then(
-      (role) => complete({ status: 'ready', role, autoRechecked: state.autoRechecked }),
-      (error: unknown) => {
+    readTenantRole(tenantId, signal)
+      .then((role) => {
+        signal.throwIfAborted()
+        complete({ status: 'ready', role, autoRechecked: state.autoRechecked })
+      })
+      .catch((error: unknown) => {
         if (request.signal.aborted) return
-        if (error instanceof AuthApiError && error.status === 401) onSessionExpired()
+        if (deadline.aborted) complete({ status: 'timedOut', autoRechecked: state.autoRechecked })
+        else if (error instanceof AuthApiError && error.status === 401) onSessionExpired()
         else complete({
           status: error instanceof AuthApiError && error.status === 403 ? 'forbidden' : 'failed',
           autoRechecked: state.autoRechecked,
         })
-      },
-    )
+      })
     return () => request.abort()
   }, [state, onSessionExpired, tenantId])
 
@@ -161,9 +166,10 @@ function TenantAccessPanel({ tenantId, onSessionExpired, onAccountRegistered, se
               </>
             )}
             {state.status === 'forbidden' && <span>你无权访问此企业。</span>}
-            {(state.status === 'failed' || state.status === 'adminDenied') && (
+            {(state.status === 'failed' || state.status === 'adminDenied' || state.status === 'timedOut') && (
               <>
-                <span>{state.status === 'adminDenied' ? '管理员操作仍被拒绝，请重新查询角色。' : '无法查询角色。'}</span>
+                <span>{state.status === 'timedOut' ? '角色查询超时，请重试。'
+                  : state.status === 'adminDenied' ? '管理员操作仍被拒绝，请重新查询角色。' : '无法查询角色。'}</span>
                 <button className="session-button" type="button"
                   onClick={() => setState({ status: 'loading', autoRechecked: false })}>重试角色查询</button>
               </>

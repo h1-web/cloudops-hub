@@ -58,7 +58,7 @@ pwsh -NoProfile -File .\tools\acceptance\run-smoke.ps1 `
   -ApplicationPort 8281 -GatewayPort 5281
 ```
 
-入口从 `java.home` 选择 JDK 实际可执行文件，以便核对 JVM 进程与监听端口归属。脚本解压 JAR 后以 `BOOT-INF/classes` 和 `BOOT-INF/lib` 组成类路径，用 `javac -encoding UTF-8` 编译验收入口，并以 `java -Dfile.encoding=UTF-8` 运行 `SeedSmokeFixtures seed` 和 `SeedSmokeFixtures serve`。前者核实空库、迁移及事务内造数，后者启动本轮应用及同步调度。正式 `java -jar` 启动、部署配置及生产同源入口仍需后续部署验收。
+入口从 `java.home` 选择 JDK 实际可执行文件，以便核对 JVM 进程与监听端口归属。脚本解压 JAR 后以 `BOOT-INF/classes` 和 `BOOT-INF/lib` 组成类路径，用 `javac -encoding UTF-8` 编译验收入口，并以 `java -Dfile.encoding=UTF-8` 运行 `SeedSmokeFixtures seed` 和 `SeedSmokeFixtures serve`。前者核实空库、迁移及事务内造数，后者启动本轮应用及同步调度。正式 `java -jar` 通过单独的同源入口验收。 [部署与演示手册](DEPLOYMENT.md)
 
 甲企业预置 1 个分页账号和 19 条 VM，乙企业的账号、资源、任务和审计初始为空。A 在甲为 `ADMIN`、乙为 `MEMBER`，B 在甲乙均为 `ADMIN`。账号、用户、租户和任务 ID 在本轮动态获得。
 

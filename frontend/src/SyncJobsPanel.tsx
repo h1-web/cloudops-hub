@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { AuthApiError, readSyncJobs, retrySyncJob } from './auth'
+import { AuthApiError, readSyncJobs, retrySyncJob, WORKSPACE_REQUEST_TIMEOUT_MS } from './auth'
 import type { SyncJob } from './auth'
 
-type State = { status: 'loading' | 'failed' | 'forbidden' } | { status: 'ready'; jobs: SyncJob[] }
+type State = { status: 'loading' | 'failed' | 'forbidden' | 'timedOut' } | { status: 'ready'; jobs: SyncJob[] }
 type Props = { tenantId: string; revision: number; canAdmin: boolean; onRefresh: () => void; onSessionExpired: () => void }
 
 const statusLabels: Record<SyncJob['status'], string> = {
@@ -32,45 +32,54 @@ export function SyncJobsPanel({ tenantId, revision, canAdmin, onRefresh, onSessi
 
   useLayoutEffect(() => {
     const request = new AbortController()
+    const deadline = AbortSignal.timeout(WORKSPACE_REQUEST_TIMEOUT_MS)
+    const signal = AbortSignal.any([request.signal, deadline])
     setState({ status: 'loading' })
-    readSyncJobs(tenantId, request.signal).then(
-      (jobs) => {
-        if (!request.signal.aborted) setState({ status: 'ready', jobs })
-      },
-      (error: unknown) => {
+    readSyncJobs(tenantId, signal)
+      .then((jobs) => {
+        signal.throwIfAborted()
+        setState({ status: 'ready', jobs })
+      })
+      .catch((error: unknown) => {
         if (request.signal.aborted) return
-        if (error instanceof AuthApiError && error.status === 401) onSessionExpired()
+        if (deadline.aborted) setState({ status: 'timedOut' })
+        else if (error instanceof AuthApiError && error.status === 401) onSessionExpired()
         else setState({ status: error instanceof AuthApiError && error.status === 403 ? 'forbidden' : 'failed' })
-      },
-    )
+      })
     return () => request.abort()
   }, [tenantId, revision, onSessionExpired])
 
   async function retry(job: SyncJob) {
     if (!showRetry || !job.retryable || retryRequest.current !== null) return
     const request = new AbortController()
+    const deadline = AbortSignal.timeout(WORKSPACE_REQUEST_TIMEOUT_MS)
+    const signal = AbortSignal.any([request.signal, deadline])
     retryRequest.current = request
     setRetrying(job.syncJobId)
     setFeedback(undefined)
     try {
-      await retrySyncJob(tenantId, job, request.signal)
-      if (request.signal.aborted) return
+      await retrySyncJob(tenantId, job, signal)
+      signal.throwIfAborted()
       setFeedback({ message: '同步任务已重新排队。', error: false })
       onRefresh()
     } catch (error) {
       if (request.signal.aborted) return
-      if (error instanceof AuthApiError && error.status === 401) {
+      if (!deadline.aborted && error instanceof AuthApiError && error.status === 401) {
         onSessionExpired()
         return
       }
-      if (error instanceof AuthApiError && error.code === 'TENANT_ADMIN_REQUIRED') {
+      if (!deadline.aborted && error instanceof AuthApiError && error.code === 'TENANT_ADMIN_REQUIRED') {
         setRetryDenied(true)
         setFeedback({ message: '你没有重试此任务的管理员权限。', error: true })
-      } else if (error instanceof AuthApiError && (error.status === 404 || error.status === 409)) {
-        setFeedback({ message: '任务状态已变化，请查看刷新后的列表。', error: true })
-        onRefresh()
       } else {
-        setFeedback({ message: '无法确认是否已重新排队，请先刷新任务列表。', error: true })
+        const message = deadline.aborted ? '重试请求超时，结果未确认。请查看刷新后的任务状态。'
+          : error instanceof AuthApiError && (error.status === 404 || error.status === 409)
+            ? '任务状态已变化，请查看刷新后的列表。'
+            : '无法确认是否已重新排队，请查看刷新后的任务状态。'
+        setFeedback({ message, error: true })
+        // Hide stale retry controls until a fresh execution number has been read.
+        setState({ status: 'loading' })
+        onRefresh()
       }
     } finally {
       retryRequest.current = null
@@ -88,6 +97,7 @@ export function SyncJobsPanel({ tenantId, revision, canAdmin, onRefresh, onSessi
       </div>
       {feedback && <div className="resource-pagination"><p role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p></div>}
       {state.status === 'loading' && <div className="empty-state"><p role="status">正在加载同步任务…</p></div>}
+      {state.status === 'timedOut' && <div className="empty-state"><p role="alert">加载同步任务超时，请刷新重试。</p></div>}
       {(state.status === 'failed' || state.status === 'forbidden') && (
         <div className="empty-state">
           <p role="alert">{state.status === 'failed' ? '无法加载同步任务，请刷新重试。' : '你无权读取该企业的同步任务。'}</p>

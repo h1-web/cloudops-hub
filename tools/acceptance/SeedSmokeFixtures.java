@@ -5,6 +5,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -35,7 +36,7 @@ import tools.jackson.databind.ObjectMapper;
 
 public final class SeedSmokeFixtures {
     private static final Pattern TARGET = Pattern.compile(
-            "jdbc:mysql://127\\.0\\.0\\.1:([1-9][0-9]{0,4})/(cloudops_day21_e2e_[a-f0-9]{8,16})");
+            "jdbc:mysql://127\\.0\\.0\\.1:([1-9][0-9]{0,4})/(cloudops_(?:day21_e2e|demo)_[a-f0-9]{8,16})");
     private static final String OPTIONS =
             "?sslMode=DISABLED&allowPublicKeyRetrieval=true&connectTimeout=5000&socketTimeout=15000";
     private static final List<String> VERSIONS = IntStream.rangeClosed(1, 9)
@@ -49,13 +50,18 @@ public final class SeedSmokeFixtures {
     public static void main(String[] args) {
         String stage = "configuration";
         try {
-            require(args.length == 1 && List.of("seed", "serve").contains(args[0]), "invalid-mode");
+            require(args.length == 1 && List.of("seed", "serve", "verify-demo").contains(args[0]), "invalid-mode");
             var config = Config.read();
             stage = "database-preflight";
             if (args[0].equals("seed")) {
                 seed(config);
                 System.out.println("SMOKE_SEED_OK");
+            } else if (args[0].equals("verify-demo")) {
+                require(config.schema.startsWith("cloudops_demo_"), "demo-schema-required");
+                verifyDemo(config);
+                System.out.println("DEMO_SCHEMA_OK");
             } else {
+                require(config.schema.startsWith("cloudops_day21_e2e_"), "smoke-schema-required");
                 serve(config);
                 System.out.println("SMOKE_SERVER_READY");
             }
@@ -96,13 +102,8 @@ public final class SeedSmokeFixtures {
     }
 
     private static void serve(Config config) throws Exception {
-        try (var connection = verifiedConnection(config, config.runtime, false);
-                var query = connection.prepareStatement("SELECT COUNT(*) FROM tenant WHERE code IN (?, ?)")) {
-            query.setString(1, config.tenantCode("a"));
-            query.setString(2, config.tenantCode("b"));
-            try (var rows = query.executeQuery()) {
-                require(rows.next() && rows.getInt(1) == 2, "current-run-fixtures-missing");
-            }
+        try (var connection = verifiedConnection(config, config.runtime, false)) {
+            verifyFixtures(config, connection);
         }
         var port = Integer.parseInt(env("CLOUDOPS_SMOKE_APP_PORT"));
         require(validPort(port), "invalid-application-port");
@@ -113,6 +114,33 @@ public final class SeedSmokeFixtures {
         } catch (Exception error) {
             context.close();
             throw error;
+        }
+    }
+
+    private static void verifyDemo(Config config) throws SQLException {
+        try (var connection = verifiedConnection(config, config.runtime, false)) {
+            connection.setReadOnly(true);
+            verifyFixtures(config, connection);
+            try (var query = connection.prepareStatement(
+                    "SELECT version, success FROM flyway_schema_history ORDER BY installed_rank");
+                    var rows = query.executeQuery()) {
+                var versions = new ArrayList<String>();
+                while (rows.next()) {
+                    require(rows.getBoolean(2), "invalid-flyway-history");
+                    versions.add(rows.getString(1));
+                }
+                require(VERSIONS.equals(versions), "invalid-flyway-history");
+            }
+        }
+    }
+
+    private static void verifyFixtures(Config config, Connection connection) throws SQLException {
+        try (var query = connection.prepareStatement("SELECT COUNT(*) FROM tenant WHERE code IN (?, ?)")) {
+            query.setString(1, config.tenantCode("a"));
+            query.setString(2, config.tenantCode("b"));
+            try (var rows = query.executeQuery()) {
+                require(rows.next() && rows.getInt(1) == 2, "current-run-fixtures-missing");
+            }
         }
     }
 

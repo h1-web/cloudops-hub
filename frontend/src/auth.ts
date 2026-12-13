@@ -2,6 +2,7 @@ export type CurrentUser = { userId: number; username: string }
 export type MyTenant = { tenantId: string; code: string; displayName: string }
 export type CreateTenantInput = { code: string; displayName: string }
 export type TenantRole = 'ADMIN' | 'MEMBER'
+export const WORKSPACE_REQUEST_TIMEOUT_MS = 10_000
 export type CloudAccount = {
   tenantId: string
   cloudAccountId: string
