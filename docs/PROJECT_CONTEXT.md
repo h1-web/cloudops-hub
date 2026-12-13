@@ -2,7 +2,7 @@
 
 CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理平台。当前工作台支持企业成员管理、模拟云账号登记、资源清单、资源同步和操作审计。云账号、资源、同步任务和审计记录均有明确的租户归属。
 
-项目已完成 **21/25 个工作日（84%）**。第四周业务与技术验收通过，Day 20 联调记录已提交为 `50e833e`，正式业务代码沿用 Day 19 的 `d184dfb`。第五周已完成 Day 21 综合质量验收，下一步进入 Day 22 的体验与集成问题复查。 [Day 20 验收](PROGRESS.md#day-20--双企业联调与第四周验收) · [Day 21 质量验收](PROGRESS.md#day-21--综合质量验收) · [第五周入口](ROADMAP.md#第五周入口)
+项目已完成 **25/25 个工作日（100%）**。Day 20 双企业联调提交为 `50e833e`。第五周完成质量回归、超时修复、正式同源启动、干净环境复现及最终演示。运行代码和部署工具以已实测的 `d11876f` 为交付基线。 [Day 25 交付记录](PROGRESS.md#day-25--最终演示与交付) · [运行手册](DEPLOYMENT.md)
 
 学习目标是用真实的业务任务练习需求分析、架构设计、代码阅读、AI 代码审查、调试、测试与交付。每个功能都应能说明调用链、数据归属、失败场景和验收方法。
 
@@ -14,7 +14,7 @@ CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理平台�
 | --- | --- |
 | 当前已实现 | 已验收真实登录、会话恢复、退出、所属企业列表和角色切换。Day 9 已验收创建企业时同事务写入首位管理员。Day 10 已验收管理员按用户名添加已有用户、重复冲突和越权零写入。Day 12 已验收 `MOCK` 云账号登记和租户内列表。Day 14–15 已验收 `VM_INSTANCE` 导入、查询 API 和工作台资源筛选分页。Day 16–18 已验收任务创建、后台执行、近期结果查询、失败重试和中断恢复。Day 19 的六类审计写入、管理员分页查询、审计面板、超时恢复和角色复核已通过功能及技术验收。平台用户名全局唯一，同一用户在同一企业最多有一条成员记录。 |
 | 第四周验收基线 | Day 20 已在真实 Spring Boot、MySQL 8.0.42 和浏览器中完成双企业联调。两家企业可拥有相同外部实例 ID，资源、任务和审计仍按租户隔离。原专项验收库与新中文演示库分开保留，两者均已核验空库迁移 V1–V9。 [演示角色与数据基线](PROGRESS.md#演示角色与数据基线) |
-| 发布准备 | 已完成独立 MySQL 回归、前端类型检查及构建，并交付十项可重复执行的浏览器冒烟。正式同源部署、干净环境复现与最终演示待验收。创建企业和添加成员的审计属于后续扩展。 [浏览器验收手册](ACCEPTANCE.md) |
+| 发布准备 | 已完成独立 MySQL 回归、前端类型检查、生产构建和十项浏览器冒烟。正式 JAR 已在本机回环同源入口完成干净环境复现与最终演示。云厂商仅使用 `MOCK`，创建企业和添加成员审计属于后续扩展。 [部署手册](DEPLOYMENT.md) · [浏览器验收手册](ACCEPTANCE.md) |
 | 尚未确定 | 成员邀请和角色修改流程、真实厂商与账号所有权验证、后端凭据引用及资源下线规则留到相应阶段。订单、计费、AI 助手是否纳入产品以及优先级仍待确认。 |
 
 第一周验收覆盖成员模型、受控身份下的角色查询及设计文档。身份与租户阶段已完成真实登录、企业切换、企业创建和添加已有成员的验收。 [路线图](ROADMAP.md) · [第一周验收](PROGRESS.md#第一周交付验收) · [Day 9 验收](PROGRESS.md#day-9--创建企业与首位管理员) · [Day 10 验收](PROGRESS.md#day-10--管理员添加已有企业成员)
@@ -27,7 +27,7 @@ CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理平台�
 | Web | 已声明 Spring MVC、Jakarta Bean Validation 对应的 Spring Boot Starter 和 Actuator。主入口是 [CloudopsHubApplication.java](../src/main/java/com/cloudopshub/CloudopsHubApplication.java)。 |
 | 持久化 | 使用 MySQL Connector/J、MyBatis-Plus 和 Flyway。MySQL 8.0.42 隔离环境已验收 V8 → V9 和空库 V1–V9。V5 建立资源表，V6–V8 建立同步任务及其执行结果和有效期，V9 建立审计表。原有数据库服务的实际版本在部署前单独核对。 [V5 迁移](../src/main/resources/db/migration/V5__create_cloud_resource.sql) · [V6 迁移](../src/main/resources/db/migration/V6__create_sync_job.sql) · [V7 迁移](../src/main/resources/db/migration/V7__add_sync_job_execution_result.sql) · [V8 迁移](../src/main/resources/db/migration/V8__add_sync_job_execution_lease.sql) · [V9 迁移](../src/main/resources/db/migration/V9__create_audit_log.sql) |
 | 安全与缓存 | 已实现 Spring Security 服务端会话、CSRF 和 Argon2id 凭据校验，隔离演示账号已通过本机浏览器验收。Redis 留待后续评估。 [决策记录](DECISIONS.md) |
-| 前端 | React、TypeScript、Vite 与 pnpm。工作台使用同源 `/api/v1`。 [前端构建入口](../frontend/package.json) · [Vite 配置](../frontend/vite.config.ts) |
+| 前端 | React、TypeScript、Vite 与 pnpm。正式本机演示由 Spring Boot 提供前端生产 `dist` 和同源 `/api/v1`。同步重试超时后刷新任务状态，企业角色查询超时后可人工重查。 [前端构建入口](../frontend/package.json) · [部署手册](DEPLOYMENT.md) |
 | 测试 | 有 [Spring 上下文冒烟测试](../src/test/java/com/cloudopshub/CloudopsHubApplicationTests.java)、[Web 层测试](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerTest.java)，以及通过 `mysql-it` 和显式开关启用的 [Web 到 MySQL 集成测试](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerIntegrationTest.java) 与数据层回归。 |
 | 浏览器验收 | Windows 上使用 PowerShell、Node.js、Edge CDP、回环同源网关及独立 MySQL 库。A01–A10 在两套空库上各完整实测一次，范围为登录、租户角色、资源、同步、审计和退出等关键路径。Day 20 的 44 项全量矩阵继续作为业务联调历史证据。 [操作手册](ACCEPTANCE.md) · [Day 20 矩阵](PROGRESS.md#实测结果与证据边界) |
 
