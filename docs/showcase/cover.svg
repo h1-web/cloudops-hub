@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 228" width="1100" height="228" role="img" aria-labelledby="title">
+<title id="title">CloudOps Hub · Multi-tenant cloud inventory</title>
+<defs>
+  <linearGradient id="bg" x2="1" y2=".24"><stop stop-color="#091b31"/><stop offset="1" stop-color="#094950"/></linearGradient>
+  <pattern id="grid" width="23" height="23" patternUnits="userSpaceOnUse"><circle cx="6" cy="6" r="1" fill="#a2ffeb" opacity=".17"/></pattern>
+</defs>
+<rect width="1100" height="228" rx="18" fill="url(#bg)"/>
+<rect x="565" width="535" height="228" fill="url(#grid)"/>
+<g font-family="Segoe UI,Arial,sans-serif">
+<path d="M50 42h27" stroke="#62edd3" stroke-width="4"/>
+<text x="92" y="47" fill="#92f4e3" font-size="15" letter-spacing="3" font-weight="600">MULTI-TENANT CLOUD INVENTORY</text>
+<text x="46" y="128" font-size="72" fill="white" font-weight="700" letter-spacing="-2">CloudOps <tspan fill="#68efce">Hub</tspan></text>
+<text x="51" y="183" font-size="21" fill="#d4e5ec">Java 17  ·  Spring Boot 4  ·  React 19  ·  MySQL 8</text>
+</g>
+<g stroke="#71e5ce" fill="none" stroke-width="2">
+<path d="M750 115h65m55 0h66V58h42m-42 57v56h42" stroke-dasharray="6 5"/>
+<path d="M686 138h54a23 23 0 0 0 2-46 33 33 0 0 0-63 5 21 21 0 0 0 7 41Z" stroke-width="4" fill="#0c3344"/>
+<circle cx="843" cy="115" r="33" fill="#103c48"/>
+<path d="M827 113a16 16 0 0 1 28-9l3 4m-1-10 1 10-10-1m11 11a16 16 0 0 1-28 8l-3-4m1 10-1-10 10 1" stroke-width="3" stroke-linejoin="round"/>
+<rect x="978" y="38" width="73" height="40" rx="8" fill="#0f4250"/>
+<rect x="978" y="151" width="73" height="40" rx="8" fill="#0f4250"/>
+<path d="M1009 58h28m-28 113h28" stroke-width="4"/>
+<circle cx="994" cy="58" r="4" fill="#68efce"/><circle cx="994" cy="171" r="4" fill="#68efce"/>
+</g></svg>
