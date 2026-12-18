@@ -614,3 +614,30 @@ S1 之后的第二个切片，目标见 [S2 决策](DECISIONS.md#s2--v10-审计�
 
 - 推送后在 GitHub Actions 验证 V1–V10、Testcontainers 与新增集成测试；观察 `AuditLogQueryIntegrationTest` 新断言。
 - 下一片 S3：成员角色修改/移除 + “最后一名管理员”并发不变量（条件更新裁决），沿用同一闭环。
+
+## S3 · 成员角色修改与移除 + 最后一名管理员不变量（2026-12-18）
+
+S2 之后的切片，目标见 [S3 决策](DECISIONS.md#s3--成员角色修改与移除--最后一名管理员不变量2026-12-18)。补齐成员管理的两个写操作并加入“企业至少保留一名管理员”的并发不变量；审计事件与前端成员管理页面按 ADR 明确不在本切片。
+
+### 实际改动
+
+- 新增异常 `TenantLastAdminRequiredException`（409 `TENANT_LAST_ADMIN_REQUIRED`）与 `TenantMemberNotFoundException`（404 `TENANT_MEMBER_NOT_FOUND`）。
+- `TenantMemberMapper` 新增 `selectByTenantAndUserForUpdate`、`lockTenantAdminIds`（`ORDER BY id FOR UPDATE`）、`countOtherAdmins`、`updateRole`、`deleteByTenantAndUser`。
+- `TenantMemberService` 新增 `changeRole` 与 `removeMember`：事务内先锁目标企业 `ADMIN` 行集合 → 锁调用者成员行并复核 `ADMIN` → 锁目标成员行（不存在/跨企业→404）→ 若目标为 `ADMIN` 且将变为非 `ADMIN` 或被移除则统计其余 `ADMIN`（0→409，零写入）；否则执行更新/删除并返回结果枚举（`ChangedMember.ROLE_UPDATED/UNCHANGED`、`RemovedMember.REMOVED/NOT_FOUND`）。同角色修改幂等返回 `UNCHANGED`。
+- `TenantMemberController` 新增 `PUT /api/v1/tenants/{tenantId}/members/{userId}`（请求体 `{"role":"ADMIN"|"MEMBER"}`，成功 200 `{"tenantId","userId","role"}`）与 `DELETE /api/v1/tenants/{tenantId}/members/{userId}`（成功 204）。统一 ID 校验与错误码：`INVALID_TENANT_MEMBER_ID`、`INVALID_TENANT_MEMBER_INPUT`（`PUT` 时消息为“请提供有效的成员角色”）、`TENANT_MEMBER_NOT_FOUND`、`TENANT_LAST_ADMIN_REQUIRED`。
+- 新增 DTO：`ChangeTenantMemberRoleRequest`（`@JsonCreator(DELEGATING)` 解析 JSON，非法角色落成 `@NotNull` 校验失败）、`TenantMemberRoleResponse`。
+- 测试：`TenantMemberControllerTest` 新增 14 项（角色修改成功/幂等/最后管理员 409/目标不存在 404/非法角色 400/鉴权与 CSRF/无效 ID 400、移除成功 204/最后管理员 409/不存在 404/非管理员 403）；`TenantMemberIntegrationTest` 新增顺序不变量测试与并发降级测试（两个管理员并发互相降级，断言恰好一个成功、一个被拒、租户仍剩 1 名管理员）。
+- `docs/PROJECT_CONTEXT.md` 新增“成员角色修改与移除接口”契约章节；`docs/DECISIONS.md` 追加 S3 ADR。
+
+### 实际检查
+
+- 先红：新增测试在实现前因缺少 `changeRole`/`removeMember`/新异常类/新 Mapper 方法而编译失败（`TenantMemberIntegrationTest` 报 `TenantLastAdminRequiredException` 等找不到）；实现后通过。
+- 无数据库全量回归（本机 JDK 17、Maven Wrapper 3.10.2）：
+  `.\mvnw.cmd --offline --batch-mode --no-transfer-progress '-Dcloudops.mysql.integration=false' '-Dcloudops.demo.init=false' test`
+  结果：**271 项，217 通过，54 跳过，0 失败，0 错误**（25 个测试类）。`TenantMemberControllerTest` 44 项通过；跳过项为按开关跳过的 MySQL 集成与演示账号初始化（含新增的 2 个真库集成用例）。
+- 未覆盖项：本机无 `CLOUDOPS_MYSQL_IT_*` 与 Docker，S3 的真 MySQL 顺序/并发不变量用例（`roleChangeAndRemovalPreserveTheLastAdminInvariant`、`concurrentDemotionsNeverLeaveATenantWithoutAnAdmin`）与 V10 迁移未在本机执行；前端无 Node/pnpm，未跑构建与浏览器冒烟。留待 CI 或具备 MySQL 环境时复验。
+
+### 下一步
+
+- 推送后在 GitHub Actions 验证 S1–S3 全量（含 Testcontainers MySQL、V10 迁移、并发不变量用例）与前端构建。
+- 下一片候选（按含金量排序）：S4 审计过滤（action/targetType/时间范围）+ 复合索引 + 大规模基准；S5 真实 HTTP 适配器 + Resilience4j + WireMock；S6 凭据加密与轮换；S7 可观测性。每片仍按「ADR → 失败测试 → 实现 → PROGRESS → 提交」。

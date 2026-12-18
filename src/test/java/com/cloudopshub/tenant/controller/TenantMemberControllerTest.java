@@ -43,10 +43,13 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(TenantMemberController.class)
@@ -277,10 +280,198 @@ class TenantMemberControllerTest {
 		verifyNoInteractions(tenantMemberMapper, platformUserMapper);
 	}
 
+	@Test
+	void adminChangesRoleAndReturnsTheStoredRole() throws Exception {
+		long tenantId = 101L;
+		long userId = 2002L;
+		stubCallerRoleForUpdate(tenantId, TenantRole.ADMIN);
+		stubTargetMemberForUpdate(tenantId, userId, TenantRole.MEMBER);
+		when(tenantMemberMapper.updateRole(tenantId, userId, TenantRole.ADMIN)).thenReturn(1);
+
+		mockMvc.perform(changeRoleRequest(tenantId, userId, "{\"role\":\"ADMIN\"}")
+				.with(user(XIAOLIN)).with(csrf().asHeader()))
+				.andExpect(status().isOk())
+				.andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+				.andExpect(content().json("""
+						{"tenantId":"101","userId":"2002","role":"ADMIN"}
+						""", JsonCompareMode.STRICT));
+
+		verify(tenantMemberMapper).selectByTenantAndUserForUpdate(tenantId, XIAOLIN_ID);
+		verify(tenantMemberMapper).selectByTenantAndUserForUpdate(tenantId, userId);
+		verify(tenantMemberMapper).updateRole(tenantId, userId, TenantRole.ADMIN);
+	}
+
+	@Test
+	void demotingOneAdminAmongTwoReturnsTheStoredRole() throws Exception {
+		long tenantId = 101L;
+		long targetId = 2002L;
+		stubCallerRoleForUpdate(tenantId, TenantRole.ADMIN);
+		stubTargetMemberForUpdate(tenantId, targetId, TenantRole.ADMIN);
+		when(tenantMemberMapper.countOtherAdmins(tenantId, targetId)).thenReturn(1L);
+		when(tenantMemberMapper.updateRole(tenantId, targetId, TenantRole.MEMBER)).thenReturn(1);
+
+		mockMvc.perform(changeRoleRequest(tenantId, targetId, "{\"role\":\"MEMBER\"}")
+				.with(user(XIAOLIN)).with(csrf().asHeader()))
+				.andExpect(status().isOk())
+				.andExpect(content().json("""
+						{"tenantId":"101","userId":"2002","role":"MEMBER"}
+						""", JsonCompareMode.STRICT));
+
+		verify(tenantMemberMapper).countOtherAdmins(tenantId, targetId);
+		verify(tenantMemberMapper).updateRole(tenantId, targetId, TenantRole.MEMBER);
+	}
+
+	@Test
+	void demotingTheLastAdminIsRejectedWithoutWriting() throws Exception {
+		long tenantId = 101L;
+		long targetId = 2002L;
+		stubCallerRoleForUpdate(tenantId, TenantRole.ADMIN);
+		stubTargetMemberForUpdate(tenantId, targetId, TenantRole.ADMIN);
+		when(tenantMemberMapper.countOtherAdmins(tenantId, targetId)).thenReturn(0L);
+
+		expectError(mockMvc.perform(changeRoleRequest(tenantId, targetId, "{\"role\":\"MEMBER\"}")
+				.with(user(XIAOLIN)).with(csrf().asHeader())),
+				HttpStatus.CONFLICT, "TENANT_LAST_ADMIN_REQUIRED", "企业至少需要保留一名管理员");
+
+		verify(tenantMemberMapper).selectByTenantAndUserForUpdate(tenantId, XIAOLIN_ID);
+		verify(tenantMemberMapper).selectByTenantAndUserForUpdate(tenantId, targetId);
+		verify(tenantMemberMapper).countOtherAdmins(tenantId, targetId);
+		verify(tenantMemberMapper, org.mockito.Mockito.never()).updateRole(any(Long.class), any(Long.class), any());
+	}
+
+	@Test
+	void changingTheRoleOfAMissingOrForeignMemberReturnsNotFound() throws Exception {
+		long tenantId = 101L;
+		long missingId = 5005L;
+		stubCallerRoleForUpdate(tenantId, TenantRole.ADMIN);
+		when(tenantMemberMapper.selectByTenantAndUserForUpdate(tenantId, missingId)).thenReturn(null);
+
+		expectError(mockMvc.perform(changeRoleRequest(tenantId, missingId, "{\"role\":\"MEMBER\"}")
+				.with(user(XIAOLIN)).with(csrf().asHeader())),
+				HttpStatus.NOT_FOUND, "TENANT_MEMBER_NOT_FOUND", "企业成员不存在");
+		verify(tenantMemberMapper, org.mockito.Mockito.never()).updateRole(any(Long.class), any(Long.class), any());
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"{}", "{\"role\":123}", "{\"role\":\"OWNER\"}", "{"})
+	void rejectsInvalidRoleInputWithoutDatabaseWrites(String input) throws Exception {
+		expectError(mockMvc.perform(changeRoleRequest(101L, 2002L, input).with(user(XIAOLIN)).with(csrf().asHeader())),
+				HttpStatus.BAD_REQUEST, "INVALID_TENANT_MEMBER_INPUT", "请提供有效的成员角色");
+		verifyNoInteractions(tenantMemberMapper);
+	}
+
+	@Test
+	void changingRoleRequiresTenantAdminAndRejectsMemberAndOtherTenant() throws Exception {
+		long tenantId = 101L;
+		long targetId = 2002L;
+		stubCallerRoleForUpdate(tenantId, TenantRole.MEMBER);
+		expectAdminRequired(mockMvc.perform(changeRoleRequest(tenantId, targetId, "{\"role\":\"MEMBER\"}")
+				.with(user(XIAOLIN)).with(csrf().asHeader())));
+		verify(tenantMemberMapper).selectByTenantAndUserForUpdate(tenantId, XIAOLIN_ID);
+
+		org.mockito.Mockito.clearInvocations(tenantMemberMapper);
+		stubCallerRoleForUpdate(tenantId, TenantRole.ADMIN);
+		when(tenantMemberMapper.selectByTenantAndUserForUpdate(tenantId, targetId)).thenReturn(null);
+		expectError(mockMvc.perform(changeRoleRequest(tenantId, targetId, "{\"role\":\"MEMBER\"}")
+				.with(user(XIAOLIN)).with(csrf().asHeader())),
+				HttpStatus.NOT_FOUND, "TENANT_MEMBER_NOT_FOUND", "企业成员不存在");
+	}
+
+	@Test
+	void changingRoleRequiresAuthenticationAndCsrfAndValidIds() throws Exception {
+		expectAuthenticationRequired(mockMvc.perform(changeRoleRequest(101L, 2002L, "{\"role\":\"MEMBER\"}")
+				.with(csrf().asHeader())));
+		expectError(mockMvc.perform(changeRoleRequest(101L, 2002L, "{\"role\":\"MEMBER\"}").with(user(XIAOLIN))),
+				HttpStatus.FORBIDDEN, "CSRF_INVALID", "CSRF Token 缺失或无效");
+		expectError(mockMvc.perform(changeRoleRequest("abc", 2002L, "{\"role\":\"MEMBER\"}")
+				.with(user(XIAOLIN)).with(csrf().asHeader())),
+				HttpStatus.BAD_REQUEST, "INVALID_TENANT_ID", "租户 ID 必须是有效的正整数");
+		expectError(mockMvc.perform(changeRoleRequest(101L, "007", "{\"role\":\"MEMBER\"}")
+				.with(user(XIAOLIN)).with(csrf().asHeader())),
+				HttpStatus.BAD_REQUEST, "INVALID_TENANT_MEMBER_ID", "成员用户 ID 必须是有效的正整数");
+		verifyNoInteractions(tenantMemberMapper);
+	}
+
+	@Test
+	void adminRemovesAMemberAndReturnsNoContent() throws Exception {
+		long tenantId = 101L;
+		long targetId = 2002L;
+		stubCallerRoleForUpdate(tenantId, TenantRole.ADMIN);
+		stubTargetMemberForUpdate(tenantId, targetId, TenantRole.MEMBER);
+		when(tenantMemberMapper.deleteByTenantAndUser(tenantId, targetId)).thenReturn(1);
+
+		mockMvc.perform(removeMemberRequest(tenantId, targetId).with(user(XIAOLIN)).with(csrf().asHeader()))
+				.andExpect(status().isNoContent())
+				.andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"));
+
+		verify(tenantMemberMapper).selectByTenantAndUserForUpdate(tenantId, XIAOLIN_ID);
+		verify(tenantMemberMapper).selectByTenantAndUserForUpdate(tenantId, targetId);
+		verify(tenantMemberMapper).deleteByTenantAndUser(tenantId, targetId);
+	}
+
+	@Test
+	void removingTheLastAdminIsRejectedWithoutWriting() throws Exception {
+		long tenantId = 101L;
+		long targetId = 2002L;
+		stubCallerRoleForUpdate(tenantId, TenantRole.ADMIN);
+		stubTargetMemberForUpdate(tenantId, targetId, TenantRole.ADMIN);
+		when(tenantMemberMapper.countOtherAdmins(tenantId, targetId)).thenReturn(0L);
+
+		expectError(mockMvc.perform(removeMemberRequest(tenantId, targetId).with(user(XIAOLIN)).with(csrf().asHeader())),
+				HttpStatus.CONFLICT, "TENANT_LAST_ADMIN_REQUIRED", "企业至少需要保留一名管理员");
+		verify(tenantMemberMapper, org.mockito.Mockito.never()).deleteByTenantAndUser(any(Long.class), any(Long.class));
+	}
+
+	@Test
+	void removingAMissingOrForeignMemberReturnsNotFound() throws Exception {
+		long tenantId = 101L;
+		long missingId = 5005L;
+		stubCallerRoleForUpdate(tenantId, TenantRole.ADMIN);
+		when(tenantMemberMapper.selectByTenantAndUserForUpdate(tenantId, missingId)).thenReturn(null);
+
+		expectError(mockMvc.perform(removeMemberRequest(tenantId, missingId).with(user(XIAOLIN)).with(csrf().asHeader())),
+				HttpStatus.NOT_FOUND, "TENANT_MEMBER_NOT_FOUND", "企业成员不存在");
+		verify(tenantMemberMapper, org.mockito.Mockito.never()).deleteByTenantAndUser(any(Long.class), any(Long.class));
+	}
+
+	@Test
+	void removingAMemberRequiresTenantAdmin() throws Exception {
+		long tenantId = 101L;
+		stubCallerRoleForUpdate(tenantId, TenantRole.MEMBER);
+		expectAdminRequired(mockMvc.perform(removeMemberRequest(tenantId, 2002L).with(user(XIAOLIN)).with(csrf().asHeader())));
+		verify(tenantMemberMapper).selectByTenantAndUserForUpdate(tenantId, XIAOLIN_ID);
+	}
+
 	private void stubCallerRole(long tenantId, TenantRole role) {
 		TenantMember member = new TenantMember();
 		member.setRole(role);
 		when(tenantMemberMapper.selectByTenantAndUser(tenantId, XIAOLIN_ID)).thenReturn(member);
+	}
+
+	private void stubCallerRoleForUpdate(long tenantId, TenantRole role) {
+		TenantMember member = new TenantMember();
+		member.setTenantId(tenantId);
+		member.setUserId(XIAOLIN_ID);
+		member.setRole(role);
+		when(tenantMemberMapper.selectByTenantAndUserForUpdate(tenantId, XIAOLIN_ID)).thenReturn(member);
+	}
+
+	private void stubTargetMemberForUpdate(long tenantId, long userId, TenantRole role) {
+		TenantMember member = new TenantMember();
+		member.setId(3003L);
+		member.setTenantId(tenantId);
+		member.setUserId(userId);
+		member.setRole(role);
+		when(tenantMemberMapper.selectByTenantAndUserForUpdate(tenantId, userId)).thenReturn(member);
+	}
+
+	private static MockHttpServletRequestBuilder changeRoleRequest(Object tenantId, Object userId, String input) {
+		return put("/api/v1/tenants/{tenantId}/members/{userId}", tenantId, userId)
+				.contentType(MediaType.APPLICATION_JSON).content(input);
+	}
+
+	private static MockHttpServletRequestBuilder removeMemberRequest(Object tenantId, Object userId) {
+		return delete("/api/v1/tenants/{tenantId}/members/{userId}", tenantId, userId);
 	}
 
 	private void stubPlatformUser(long userId, String username) {

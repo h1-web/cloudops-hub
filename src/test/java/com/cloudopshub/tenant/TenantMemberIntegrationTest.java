@@ -27,7 +27,10 @@ import com.cloudopshub.tenant.entity.TenantMember;
 import com.cloudopshub.tenant.entity.TenantRole;
 import com.cloudopshub.tenant.mapper.TenantMapper;
 import com.cloudopshub.tenant.mapper.TenantMemberMapper;
+import com.cloudopshub.tenant.service.TenantAdminRequiredException;
+import com.cloudopshub.tenant.service.TenantLastAdminRequiredException;
 import com.cloudopshub.tenant.service.TenantMemberAlreadyExistsException;
+import com.cloudopshub.tenant.service.TenantMemberNotFoundException;
 import com.cloudopshub.tenant.service.TenantMemberService;
 import org.apache.ibatis.executor.Executor;
 import org.apache.ibatis.mapping.MappedStatement;
@@ -219,6 +222,102 @@ class TenantMemberIntegrationTest {
 				platformUserMapper.deleteById(setup.targetId());
 				platformUserMapper.deleteById(setup.adminId());
 				tenantMapper.deleteById(setup.tenantId());
+			});
+		}
+	}
+
+	@Test
+	void roleChangeAndRemovalPreserveTheLastAdminInvariant() {
+		long tenantId = createTenant("Last admin tenant");
+		long adminA = platformUserService.createUser("admin-a-" + UUID.randomUUID()).getId();
+		long adminB = platformUserService.createUser("admin-b-" + UUID.randomUUID()).getId();
+		long member = platformUserService.createUser("member-" + UUID.randomUUID()).getId();
+		tenantMemberService.addMember(tenantId, adminA, TenantRole.ADMIN);
+		tenantMemberService.addMember(tenantId, adminB, TenantRole.ADMIN);
+		tenantMemberService.addMember(tenantId, member, TenantRole.MEMBER);
+
+		// An admin may demote another admin while a second admin remains.
+		assertThat(tenantMemberService.changeRole(tenantId, adminA, adminB, TenantRole.MEMBER))
+				.isEqualTo(TenantMemberService.ChangedMember.ROLE_UPDATED);
+		assertThat(tenantMemberService.findMember(tenantId, adminB)).hasValueSatisfying(
+				m -> assertThat(m.getRole()).isEqualTo(TenantRole.MEMBER));
+
+		// adminA is now the last admin and cannot be demoted or removed.
+		assertThatThrownBy(() -> tenantMemberService.changeRole(tenantId, adminA, adminA, TenantRole.MEMBER))
+				.isInstanceOf(TenantLastAdminRequiredException.class);
+		assertThatThrownBy(() -> tenantMemberService.removeMember(tenantId, adminA, adminA))
+				.isInstanceOf(TenantLastAdminRequiredException.class);
+		assertThat(tenantMemberService.findMember(tenantId, adminA)).hasValueSatisfying(
+				m -> assertThat(m.getRole()).isEqualTo(TenantRole.ADMIN));
+
+		// A member cannot manage roles or removals.
+		assertThatThrownBy(() -> tenantMemberService.changeRole(tenantId, adminB, member, TenantRole.ADMIN))
+				.isInstanceOf(TenantAdminRequiredException.class);
+		assertThatThrownBy(() -> tenantMemberService.removeMember(tenantId, adminB, member))
+				.isInstanceOf(TenantAdminRequiredException.class);
+
+		// Removing a member succeeds; repeating it or targeting a non-member is NOT_FOUND.
+		assertThat(tenantMemberService.removeMember(tenantId, adminA, member))
+				.isEqualTo(TenantMemberService.RemovedMember.REMOVED);
+		assertThat(tenantMemberService.findMember(tenantId, member)).isEmpty();
+		assertThat(tenantMemberService.removeMember(tenantId, adminA, member))
+				.isEqualTo(TenantMemberService.RemovedMember.NOT_FOUND);
+		// Same-role change is idempotent: no write is needed, but the caller still succeeds.
+		assertThat(tenantMemberService.changeRole(tenantId, adminA, adminB, TenantRole.MEMBER))
+				.isEqualTo(TenantMemberService.ChangedMember.UNCHANGED);
+		assertThatThrownBy(() -> tenantMemberService.changeRole(tenantId, adminA, 9_999_999L, TenantRole.ADMIN))
+				.isInstanceOf(TenantMemberNotFoundException.class);
+		assertThat(tenantMemberService.findMember(tenantId, adminB)).hasValueSatisfying(
+				m -> assertThat(m.getRole()).isEqualTo(TenantRole.MEMBER));
+	}
+
+	@Test
+	void concurrentDemotionsNeverLeaveATenantWithoutAnAdmin() throws Exception {
+		long tenantId = createTenant("Concurrent demotion tenant");
+		long adminA = platformUserService.createUser("concurrent-admin-a-" + UUID.randomUUID()).getId();
+		long adminB = platformUserService.createUser("concurrent-admin-b-" + UUID.randomUUID()).getId();
+		independentTransaction.executeWithoutResult(status -> {
+			tenantMemberService.addMember(tenantId, adminA, TenantRole.ADMIN);
+			tenantMemberService.addMember(tenantId, adminB, TenantRole.ADMIN);
+		});
+		try {
+			ExecutorService workers = Executors.newFixedThreadPool(2);
+			try {
+				CyclicBarrier start = new CyclicBarrier(2);
+				Future<String> a = workers.submit(() -> {
+					awaitStart(start);
+					try {
+						return tenantMemberService.changeRole(tenantId, adminA, adminB, TenantRole.MEMBER).name();
+					} catch (TenantLastAdminRequiredException | TenantAdminRequiredException exception) {
+						return "REJECTED";
+					}
+				});
+				Future<String> b = workers.submit(() -> {
+					awaitStart(start);
+					try {
+						return tenantMemberService.changeRole(tenantId, adminB, adminA, TenantRole.MEMBER).name();
+					} catch (TenantLastAdminRequiredException | TenantAdminRequiredException exception) {
+						return "REJECTED";
+					}
+				});
+				List<String> results = List.of(a.get(35, TimeUnit.SECONDS), b.get(35, TimeUnit.SECONDS));
+				assertThat(results.stream().filter("ROLE_UPDATED"::equals).count())
+						.as("exactly one concurrent demotion may win").isEqualTo(1);
+				assertThat(results.stream().filter("REJECTED"::equals).count())
+						.as("the other is rejected by the last-admin invariant or admin re-check").isEqualTo(1);
+			} finally {
+				workers.shutdownNow();
+				assertThat(workers.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+			}
+			Long admins = jdbcTemplate.queryForObject(
+					"SELECT COUNT(*) FROM tenant_member WHERE tenant_id = ? AND role = 'ADMIN'", Long.class, tenantId);
+			assertThat(admins).as("a tenant keeps at least one admin").isEqualTo(1L);
+		} finally {
+			independentTransaction.executeWithoutResult(status -> {
+				jdbcTemplate.update("DELETE FROM tenant_member WHERE tenant_id = ?", tenantId);
+				platformUserMapper.deleteById(adminA);
+				platformUserMapper.deleteById(adminB);
+				tenantMapper.deleteById(tenantId);
 			});
 		}
 	}

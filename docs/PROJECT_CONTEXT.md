@@ -160,6 +160,29 @@ Day 8 已实现 `GET /api/v1/auth/me/tenants`。请求无查询参数和请求�
 | `404 PLATFORM_USER_NOT_FOUND` | 已通过目标企业管理员校验，目标用户名不存在。 |
 | `409 TENANT_MEMBER_ALREADY_EXISTS` | 目标用户已经是该企业成员，已有记录保持原角色。 |
 
+## 成员角色修改与移除接口
+
+S3 新增两条仅目标企业 `ADMIN` 可调用的接口，用于修改已有成员角色和移除成员（[S3 决策](DECISIONS.md#s3--成员角色修改与移除--最后一名管理员不变量2026-12-18)）。两者都要求已登录会话、`GET /api/v1/auth/csrf` 返回的 CSRF 请求头，并从可信认证主体取得调用方 ID；路径中的 `tenantId` 与 `userId` 走统一的无前导零正整数规则（`1` 至 `9223372036854775807`）。身份校验先于参数解析。
+
+`PUT /api/v1/tenants/{tenantId}/members/{userId}` 的 JSON 请求体为 `{"role":"ADMIN"}` 或 `{"role":"MEMBER"}`。成功返回 `200` 和 `{"tenantId":"101","userId":"1002","role":"ADMIN"}`；同角色请求幂等成功（不写入）。`DELETE /api/v1/tenants/{tenantId}/members/{userId}` 成功返回 `204` 和空的响应体。两者都设置 `Cache-Control: no-store`。
+
+事务内先按固定顺序锁定目标企业的全部 `ADMIN` 成员行，再锁定调用者成员行并复核其仍为 `ADMIN`，随后锁定目标成员行：不存在或不属于该企业时视为同一错误。目标当前为 `ADMIN` 且本次会把它变为非 `ADMIN` 或移除时，在同一事务内检查除目标外是否仍有其他 `ADMIN`，没有则返回 `409` 且零写入。并发降级/移除由行锁串行化，同一企业始终至少保留一名管理员。 [成员服务](../src/main/java/com/cloudopshub/tenant/service/TenantMemberService.java)
+
+| 状态 | 响应或触发条件 |
+| --- | --- |
+| `200` | `PUT` 成功，`role` 为请求的目标角色。 |
+| `204` | `DELETE` 成功，无响应体。 |
+| `400 INVALID_TENANT_ID` | 路径中的企业 ID 无效。 |
+| `400 INVALID_TENANT_MEMBER_ID` | 路径中的成员用户 ID 无效。 |
+| `400 INVALID_TENANT_MEMBER_INPUT` | `PUT` 的 JSON 不可读，或 `role` 缺失、类型不符、不是 `ADMIN`/`MEMBER`。 |
+| `401 AUTHENTICATION_REQUIRED` | 通过 CSRF 检查，但会话没有可信平台身份。 |
+| `403 CSRF_INVALID` | 缺少有效 CSRF Token。 |
+| `403 TENANT_ADMIN_REQUIRED` | 调用方在目标企业没有 `ADMIN` 角色（包括并发降级后复核失败），或目标企业不存在。 |
+| `404 TENANT_MEMBER_NOT_FOUND` | 目标成员不存在，或目标成员不属于该企业（跨企业成员 ID 与不存在使用同一响应）。 |
+| `409 TENANT_LAST_ADMIN_REQUIRED` | 操作会把该企业最后一名 `ADMIN` 变为非 `ADMIN` 或移除，已有数据保持原样。 |
+
+本切片未新增成员变更审计事件，也未提供成员列表接口与前端成员管理页面；这些留给后续切片（原因见 [S3 决策](DECISIONS.md#s3--成员角色修改与移除--最后一名管理员不变量2026-12-18)）。
+
 ## 云账号与资源清单设计
 
 Day 11 已确认首版使用模拟云厂商 `MOCK` 和单一资源类型 `VM_INSTANCE`。一个企业可登记多个云账号，每个账号只归属一个企业。每台模拟云主机关联一个账号，并归属同一企业。`cloudaccount` 负责账号登记和厂商适配，`inventory` 负责资源导入与查询。跨领域调用沿用公开服务接口。Day 12 已验收 `cloud_account` 迁移、云账号登记与列表。Day 13 已实现模拟云厂商适配器。Day 14 已验收 V5 `cloud_resource`、重复导入、租户复合外键、资源查询 API 和工作台首屏。 [Day 11 设计记录](PROGRESS.md#day-11--云账号与资源清单设计) · [Day 12 验收](PROGRESS.md#day-12--模拟云账号登记与列表) · [Day 14 验收](PROGRESS.md#day-14--云资源入库与清单查询)

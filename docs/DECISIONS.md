@@ -99,4 +99,17 @@ Day 19 的首版审计只覆盖六类事件，`docs/PROJECT_CONTEXT.md` 与 Day 
 
 **未纳入本切片**：角色修改/移除成员接口与“最后一个管理员”并发不变量、审计时间范围过滤与索引基准、调度公平性、真实 HTTP 适配器、凭据加密、可观测性、Spring Session 多实例、Playwright/k6。
 
+## S3 · 成员角色修改与移除 + 最后一名管理员不变量（2026-12-18）
+
+Day 9/10 只实现创建企业与添加已有成员；`docs/PROJECT_CONTEXT.md` 的“尚未确定”把成员角色修改/移除留给后续。S3 补齐这两个管理动作，并把“租户至少保留一名管理员”变成可验证的并发不变量。
+
+| 决策 | 背景与采用方案 | 取舍及验证依据 |
+| --- | --- | --- |
+| 接口契约 | 新增 `PUT /api/v1/tenants/{tenantId}/members/{userId}`，JSON 请求体 `{"role":"ADMIN"|"MEMBER"}`，成功 `200` + `{"tenantId":"101","userId":"1002","role":"ADMIN"}`；`DELETE /api/v1/tenants/{tenantId}/members/{userId}`，成功 `204` 无正文（`Cache-Control: no-store`）。两者都要求目标企业 `ADMIN` 会话 + 有效 CSRF，调用者身份取自认证主体；`tenantId`、`userId` 走统一 `ApiQueryParameters.parseId`（无前导零、1..Long.MAX_VALUE）。 | 与现有 `/members` 路由（`POST` 添加）和 `/members/me`（`GET` 自查）保持 REST 语义和 DTO 命名一致；用户以路径 `userId` 定位，错误体沿用 `ApiErrorResponse` 的 `code`/`message`，错误码沿用现有风格，新增 `TENANT_MEMBER_NOT_FOUND`（404）与 `TENANT_LAST_ADMIN_REQUIRED`（409）。 |
+| 最后一名管理员不变量与并发裁决 | 同一租户内成员管理写入在 `@Transactional` 事务中执行，先用 `SELECT ... FOR UPDATE` 按 `(tenant_id, user_id)` 锁定**调用者**成员行并复核 `ADMIN`（防止并发降权后仍以旧权限执行）；再按 `(tenant_id, user_id)` 锁定**目标**成员行（不存在 → 404，跨租户不可见与不存在同样 404）。当目标当前是 `ADMIN` 且本次把其改为 `MEMBER` 或删除时，在同一事务内用 `SELECT id FROM tenant_member WHERE tenant_id = ? AND role = 'ADMIN' ORDER BY id FOR UPDATE` 锁定该租户全部 ADMIN 行并计数：若除目标外没有其他 ADMIN → 抛 `TenantLastAdminRequiredException` → 409 且零写入；否则执行 `UPDATE tenant_member SET role = ? WHERE tenant_id = ? AND user_id = ?` 或 `DELETE FROM tenant_member WHERE tenant_id = ? AND user_id = ?`。 | 思路与同步任务的“锁定 + 条件更新”一致：用 InnoDB 行锁把同一租户的成员管理写操作串行化，避免两个 ADMIN 并发互相降级时都读到“还有另一个 ADMIN”。锁定 ADMIN 行集合的顺序固定（`ORDER BY id`）以降低死锁概率；调用者先锁再锁目标，天然保证“互为目标的并发请求”被串行化且后到者在锁内复核失败或看到最新计数。所有判定和写入在同一事务内完成，失败回滚且无部分写入。验证：真 MySQL 集成测试用并发线程（`CyclicBarrier` 在两个 `UPDATE` 前会合）断言只有一个请求成功、另一个 409，且租户仍至少有一名 ADMIN；再断言顺序调用的“唯一管理员降级/移除 → 409、库无变化”。 |
+| 审计与前端范围 | S3 不新增审计事件类型：`audit_log` 的事件唯一键是 `(tenant_id, target_type, target_id, action, execution_number)`，而同一成员可能被反复改角色/添加/移除，缺少稳定的序号维度；新增事件需要 V11 迁移与去重设计，留给后续切片单独评估。也不改前端：当前没有企业成员列表接口，成员管理页面同样留到后续切片，本切片只交付 API 与服务层不变量。 | 保持每个切片可独立验收；不以“顺手加”的方式引入未验证的审计与前端状态机改动。`PROJECT_CONTEXT.md` 的成员接口契约与 `PROGRESS.md` 记录本切片的边界；`DECISIONS` 记录该延伸项。 |
+| 测试与证据 | 先红：`TenantMemberControllerTest` 的 Web 层状态码/错误码/参数校验/DTO 断言，`TenantMemberIntegrationTest` 的“最后一名管理员”并发与顺序用例；再实现并通过无数据库回归。 | 与 S1/S2 一致：契约、错误码、越权零写入、并发不变量都有断言；真 MySQL 并发用例在 CI 的 Testcontainers MySQL 8 上验证，本机无 MySQL/Docker 时按开关跳过并如实记录。 |
+
+**未纳入本切片**：成员变更审计（见上）、成员列表接口与前端成员管理页面、成员邀请/所有权验证、调度公平性、审计过滤索引与基准、真实 HTTP 适配器、凭据加密、可观测性、Spring Session 多实例、Playwright/k6。
+
 变更已采纳的技术路线时，记录日期、背景、考虑过的选项、取舍、落地状态和相关提交。保留原决策与新决策的关系，便于追溯已有实现。
