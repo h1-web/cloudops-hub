@@ -696,3 +696,13 @@ S4 之后的切片，目标见 [S5 决策](DECISIONS.md#s5--真实-http-云适�
 
 - 推送后在 GitHub Actions 验证 V12、浏览器/前端构建与 S1–S5 全量。
 - 下一片候选：S6 凭据加密与轮换；S7 可观测性（Micrometer/Tracing + Grafana）；S8 Spring Session 多实例；S9 Playwright 进 CI；S10 k6 基准。
+
+### S5 收尾补验（2026-12-18 晚）
+
+S5 首轮提交后复查 ADR，发现三条已承诺但未落地的项，补齐后再次验证：
+
+- **熔断打开**：新增 `eventuallyOpensTheCircuitBreakerAndStopsCallingTheProvider`——连续 5 次 500（每次 2 次尝试，共 10 次请求）后熔断打开，第 6 次调用不再访问 provider（请求数仍为 10），仍映射 `HTTP_READ_FAILED`。
+- **base-url 未配置**：新增 `failsFastWhenTheProviderBaseUrlIsNotConfigured`——空 base-url 时立即 `HTTP_READ_FAILED`，不发网络请求。
+- **配置项显式化**：`application.properties` 增加 `cloudops.cloud.http.base-url`（空）、`connect-timeout-ms=1000`、`read-timeout-ms=2000`、`max-attempts=3`、`failure-rate-threshold=50`，与 `@Value` 默认一致，便于部署覆盖。
+
+验证：`HttpCloudInstanceReaderTest` 9 项通过；无数据库全量回归 **296 项，241 通过，55 跳过，0 失败，0 错误**（较 S5 首轮 +2 项）。

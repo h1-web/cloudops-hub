@@ -135,4 +135,30 @@ class HttpCloudInstanceReaderTest {
 				.isInstanceOfSatisfying(CloudInstanceReadException.class,
 						error -> assertThat(error.reason()).isEqualTo(Reason.HTTP_READ_FAILED));
 	}
+
+	@Test
+	void eventuallyOpensTheCircuitBreakerAndStopsCallingTheProvider() {
+		stubJson(500, "{}");
+		for (int i = 0; i < 5; i++) {
+			assertThatThrownBy(() -> reader.readVmInstances(ACCOUNT))
+					.isInstanceOfSatisfying(CloudInstanceReadException.class,
+							error -> assertThat(error.reason()).isEqualTo(Reason.HTTP_READ_FAILED));
+		}
+		server.verify(10, getRequestedFor(urlEqualTo(PATH))); // 5 calls x 2 attempts each
+
+		assertThatThrownBy(() -> reader.readVmInstances(ACCOUNT))
+				.isInstanceOfSatisfying(CloudInstanceReadException.class,
+						error -> assertThat(error.reason()).isEqualTo(Reason.HTTP_READ_FAILED));
+		server.verify(10, getRequestedFor(urlEqualTo(PATH))); // circuit open: no new provider call
+	}
+
+	@Test
+	void failsFastWhenTheProviderBaseUrlIsNotConfigured() {
+		CloudInstanceReader unconfigured = new HttpCloudInstanceReader("", Clock.fixed(OBSERVED_AT, ZoneOffset.UTC),
+				java.net.http.HttpClient.newHttpClient(), java.time.Duration.ofMillis(1000), 2, 50);
+
+		assertThatThrownBy(() -> unconfigured.readVmInstances(ACCOUNT))
+				.isInstanceOfSatisfying(CloudInstanceReadException.class,
+						error -> assertThat(error.reason()).isEqualTo(Reason.HTTP_READ_FAILED));
+	}
 }
