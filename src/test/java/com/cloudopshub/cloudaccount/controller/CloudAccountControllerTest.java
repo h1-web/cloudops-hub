@@ -82,6 +82,27 @@ class CloudAccountControllerTest {
 	}
 
 	@Test
+	void adminRegistersAnHttpProviderAccount() throws Exception {
+		stubRole(TenantRole.ADMIN);
+		when(mapper.insert(any(CloudAccount.class))).thenAnswer(invocation -> {
+			invocation.<CloudAccount>getArgument(0).setId(9007199254740992L);
+			return 1;
+		});
+
+		mockMvc.perform(registration("""
+				{"provider":"HTTP","externalAccountId":"acct-http-a","displayName":"HTTP 账号"}
+				""").with(user(CALLER)).with(csrf().asHeader()))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.provider").value("HTTP"))
+				.andExpect(jsonPath("$.externalAccountId").value("acct-http-a"));
+
+		var account = ArgumentCaptor.forClass(CloudAccount.class);
+		verify(mapper).insert(account.capture());
+		assertThat(account.getValue().getProvider()).isEqualTo("HTTP");
+		verify(audit).append(AuditEvent.cloudAccountRegistered(TENANT_ID, CALLER_ID, 9007199254740992L));
+	}
+
+	@Test
 	void adminRegistersInThePathTenantWithExactStringIdsAndUtcTime() throws Exception {
 		stubRole(TenantRole.ADMIN);
 		when(mapper.insert(any(CloudAccount.class))).thenAnswer(invocation -> {

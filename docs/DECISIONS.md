@@ -125,4 +125,18 @@ S3 之后的切片：让管理员按动作、结果、对象类型与时间范�
 
 **未纳入本切片**：审计面板筛选 UI 与浏览器冒烟、`reasonCode`/`actorUserId` 过滤、文本搜索、`EXPLAIN` 基准脚本入库（留待有 MySQL 环境或 CI 补测）、成员变更审计、调度公平性、真实 HTTP 适配器、凭据加密、可观测性、Spring Session 多实例、Playwright/k6。
 
+## S5 · 真实 HTTP 云适配器与弹性（2026-12-18）
+
+`CloudInstanceReader` 接口在 Day 13 就为多厂商预留；S5 交付第二家 provider `HTTP`：一个真正走网络、带超时/重试/熔断、能对失败分类的适配器，并配 WireMock 故障注入测试。仍不改动同步调度与审计事务边界。
+
+| 决策 | 背景与采用方案 | 取舍及验证依据 |
+| --- | --- | --- |
+| provider 枚举扩展 | `cloud_account.provider` 的 CHECK 在 V4 写死为 `'MOCK'`。新增 `V12__allow_http_cloud_provider.sql`：DROP 并重建 `ck_cloud_account_provider` 为 `provider IN ('MOCK', 'HTTP')`；`RegisterCloudAccountRequest` 的 `@Pattern` 改为 `MOCK|HTTP`；`CloudAccountService` 新增 `PROVIDERS = Set.of("MOCK","HTTP")` 与 `registerAccount(tenantId, callerId, provider, externalAccountId, displayName)`（原 `registerMockAccount` 委托它，保持既有测试与调用方不变）。 | 沿用 S2 的办法：只新增迁移、重建同名 CHECK。`MOCK` 既有行为与所有测试原样保留。注册时校验 provider 在集合内，非法值由参数校验返回 400（现有 `INVALID_CLOUD_ACCOUNT_INPUT`）。 |
+| 适配器路由 | 新增 `CloudInstanceReaderRouter`（`@Primary` 的 `CloudInstanceReader`）：`MOCK → MockCloudInstanceReader`、`HTTP → HttpCloudInstanceReader`，其他 provider 抛 `CloudInstanceReadException(UNSUPPORTED_PROVIDER)`。`MockCloudInstanceReader` 仍为 `@Component` 且实现 `CloudInstanceReader`。 | 保持 `CloudResourceImportService` 与 `SyncJobRunner` 零改动（仍注入单一 `CloudInstanceReader`）。现有集成测试用 `@MockitoSpyBean MockCloudInstanceReader` 拦截 MOCK 路径，路由后仍生效（spy 传给路由）。选择 `@Primary` 而不是 `@Qualifier`，避免改动已存在的构造器调用链。 |
+| HTTP 适配器契约 | 外部端点 `GET {baseUrl}/accounts/{externalAccountId}/instances`，返回 JSON 数组：`[{"id":"vm-001","name":"甲-网关","region":"mock-cn-north","status":"RUNNING","observedAt":"..."}]`；`status` 仅 `RUNNING`/`STOPPED`/`UNKNOWN`，缺失/未知字段视为非法响应。配置项：`cloudops.cloud.http.base-url`（默认空串，未配置时报 `UNSUPPORTED_PROVIDER` 之外的 `HTTP_NOT_CONFIGURED` 语义→归入 `HTTP_READ_FAILED`）、`connect-timeout`、`read-timeout`、`max-attempts`、`failure-rate-threshold` 等。响应大小上限、字段长度与字符集校验复用既有约束（region 正则、external id 字符集、displayName 非空）。 | 端点形状是“假想最小云协议”，不是真实厂商；`HttpCloudInstanceReader` 只做读取，不做鉴权令牌（凭据/引用留 S6）。超时的 HTTP 客户端使用 Spring `RestClient` + `JdkClientHttpRequestFactory`（随 spring-web 7）；不引 WebFlux。解析用手写 `JsonNode` 遍历（与项目一贯的 DTO `fromJson(JsonNode)` 模式一致），失败抛 `CloudInstanceReadException(INVALID_RESPONSE)`。 |
+| 弹性（Resilience4j） | 新增 `io.github.resilience4j:resilience4j-retry` 与 `resilience4j-circuitbreaker`（2.4.0，编程式 API，不引 Spring Boot starter，避免 Boot 4 兼容风险）：只对 `IOException`/5xx 重试（指数退避 + 抖动，默认 3 次），4xx 不重试；熔断按调用名 `cloud-http-read` 统计失败率；重试耗尽/熔断打开/超时统一映射为 `CloudInstanceReadException(Reason.HTTP_READ_FAILED)`。新增 `Reason.HTTP_READ_FAILED`、`Reason.INVALID_RESPONSE`（`CLOUD_READ_FAILED` 的同步失败码仍由 `SyncJobRunner.failureCode` 统一映射，无需改审计枚举）。 | 重试只包住“瞬时失败”，业务失败（4xx/校验失败）不重试避免放大噪声。熔断是进程内、按适配器名的（不是按租户），在 ADR 中明示该局限；后续可换每租户 bucket。验证：WireMock 场景测试——200 成功、500→200 重试成功（断言恰好 2 次请求）、500 连续→重试耗尽 `HTTP_READ_FAILED`、404→不重试且失败、坏 JSON→`INVALID_RESPONSE`、超时→`HTTP_READ_FAILED`、熔断打开拒绝。 |
+| 测试与范围 | 新增 `HttpCloudInstanceReaderTest`（WireMock 动态端口 + 可注入 `Clock`；不依赖 Spring 上下文）、`CloudInstanceReaderRouterTest`（路由/不支持 provider）、`CloudAccountService` provider 校验测试；WireMock 用 `org.wiremock:wiremock-standalone:3.13.3` 测试依赖。真 MySQL 集成测试无需新增（导入路径既有）。 | 与项目一贯“故障注入测失败路径”的做法一致。本机无 Node/pnpm，前端无需改动（provider 展示沿用 `CloudAccountResponse.provider` 字符串）；本机运行 WireMock 是纯 JVM 测试，可验证。 |
+
+**未纳入本切片**：真实厂商鉴权/凭据引用（S6）、按租户的熔断/限流、分页式资源列表读取（一次返回全部）、HTTP 适配器的浏览器端到端验证、可观测性（S7）、Spring Session 多实例（S8）、Playwright（S9）、k6（S10）。
+
 变更已采纳的技术路线时，记录日期、背景、考虑过的选项、取舍、落地状态和相关提交。保留原决策与新决策的关系，便于追溯已有实现。

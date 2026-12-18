@@ -50,7 +50,8 @@ public class CloudAccountController {
 		if (tenant == null) {
 			return invalidTenantId();
 		}
-		var account = cloudAccountService.registerMockAccount(tenant, caller.userId(), input.externalAccountId(), input.displayName());
+		var account = cloudAccountService.registerAccount(tenant, caller.userId(), input.provider(),
+				input.externalAccountId(), input.displayName());
 		return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
 				.body(CloudAccountResponse.from(account));
 	}

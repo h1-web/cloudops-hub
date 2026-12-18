@@ -668,3 +668,31 @@ S3 之后的切片，目标见 [S4 决策](DECISIONS.md#s4--审计查询过滤�
 
 - 推送后在 GitHub Actions 验证 V11 迁移与过滤集成用例；有 MySQL 环境时补 `EXPLAIN` 四类查询（无过滤首页、按 action、按时间范围、组合）并记录结果。
 - 下一片候选：S5 真实 HTTP 适配器 + Resilience4j + WireMock；S6 凭据加密与轮换；S7 可观测性；S8 Spring Session 多实例；S9 Playwright 进 CI；S10 k6 基准。
+
+## S5 · 真实 HTTP 云适配器与弹性（2026-12-18）
+
+S4 之后的切片，目标见 [S5 决策](DECISIONS.md#s5--真实-http-云适配器与弹性2026-12-18)。交付第二家 provider `HTTP`：探到真实网络的适配器，带超时、重试、熔断与失败分类，配 WireMock 故障注入测试。
+
+### 实际改动
+
+- 新增 `V12__allow_http_cloud_provider.sql`：重建 `ck_cloud_account_provider` 为 `provider IN ('MOCK','HTTP')`。
+- 新增 `HttpCloudInstanceReader`（`@Component`，`@Autowired` 主构造器接收 `cloudops.cloud.http.base-url` 与超时/重试/熔断配置；包内构造器与 `forTesting` 工厂供测试）：`GET {baseUrl}/accounts/{externalAccountId}/instances`，JSON 数组解析（`JsonNode` 手写校验：id 字符集、name 非空且 ≤128 码点、region 正则、status 仅三值），`java.net.http.HttpClient` + `Retry`/`CircuitBreaker`（resilience4j 2.4.0，编程式）：仅对 5xx 与 IO 失败重试（默认最多 3 次），4xx 不重试，失败映射 `HTTP_READ_FAILED` 或 `INVALID_RESPONSE`。
+- 新增 `CloudInstanceReaderRouter`（`@Primary` `CloudInstanceReader`）：`MOCK → MockCloudInstanceReader`、`HTTP → HttpCloudInstanceReader`，其余 provider 抛 `UNSUPPORTED_PROVIDER`。保留 `MockCloudInstanceReader` 为 bean，现有 `@MockitoSpyBean` 集成测试仍能拦截 MOCK 路径。
+- `CloudInstanceReadException` 增加 `HTTP_READ_FAILED`、`INVALID_RESPONSE` 两个 `Reason` 与带 cause 的构造器。
+- `CloudAccountService` 新增 `PROVIDERS` 集合与 `registerAccount(tenantId, callerId, provider, externalAccountId, displayName)`（`registerMockAccount` 委托它）；`RegisterCloudAccountRequest` 的 `provider` `@Pattern` 改为 `MOCK|HTTP`；`CloudAccountController` 调用 `registerAccount` 并传入 `input.provider()`。
+- `pom.xml` 新增 `resilience4j-retry`、`resilience4j-circuitbreaker` 2.4.0（compile）与 `wiremock-standalone` 3.13.3（test）。
+- 测试：`HttpCloudInstanceReaderTest`（WireMock 动态端口，7 项：200 成功、503→200 重试成功断言 2 次请求、持续 500 重试耗尽、404 不重试、坏 JSON、非法字段、超时；`verify` 用实例方法 `server.verify` 而非默认 8080 的静态方法）；`CloudInstanceReaderRouterTest`（3 项）；`CloudAccountControllerTest` 新增 `adminRegistersAnHttpProviderAccount`（32 项中通过）。
+- `docs/PROJECT_CONTEXT.md` provider 约束与 HTTP 适配器说明；`docs/DECISIONS.md` 追加 S5 ADR。
+
+### 实际检查
+
+- 先红：新增 `HttpCloudInstanceReaderTest`/`CloudInstanceReaderRouterTest`/`CloudAccountControllerTest` HTTP 用例在实现前因 `HttpCloudInstanceReader`、`CloudInstanceReaderRouter`、`Reason.HTTP_READ_FAILED` 等不存在编译失败；实现后逐项转绿（期间修了三处测试自身问题：`server.verify`、router 构造器参数类型、`@Autowired` 解决双构造器 bean 实例化失败）。
+- 无数据库全量回归（本机 JDK 17、Maven Wrapper 3.10.2）：
+  `.\mvnw.cmd --offline --batch-mode --no-transfer-progress '-Dcloudops.mysql.integration=false' '-Dcloudops.demo.init=false' test`
+  结果：**294 项，239 通过，55 跳过，0 失败，0 错误**（25 个测试类；新增 `HttpCloudInstanceReaderTest` 7 项、`CloudInstanceReaderRouterTest` 3 项在列）。
+- 未覆盖项：本机无 MySQL/Docker，V12 迁移与真库集成用例仍跳过（留待 CI）；本机无 Node/pnpm，前端构建与浏览器冒烟未跑；HTTP 适配器的分页读取、凭据/鉴权引用、按租户熔断/限流未实现（按 ADR 明示留待 S6+）。
+
+### 下一步
+
+- 推送后在 GitHub Actions 验证 V12、浏览器/前端构建与 S1–S5 全量。
+- 下一片候选：S6 凭据加密与轮换；S7 可观测性（Micrometer/Tracing + Grafana）；S8 Spring Session 多实例；S9 Playwright 进 CI；S10 k6 基准。

@@ -5,6 +5,7 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.cloudopshub.audit.entity.AuditEvent;
@@ -21,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class CloudAccountService {
 	public static final String MOCK_PROVIDER = "MOCK";
+	public static final Set<String> PROVIDERS = Set.of("MOCK", "HTTP");
 
 	private final CloudAccountMapper mapper;
 	private final TenantMemberService tenantMemberService;
@@ -34,11 +36,20 @@ public class CloudAccountService {
 
 	@Transactional
 	public CloudAccount registerMockAccount(long tenantId, long callerId, String externalAccountId, String displayName) {
+		return registerAccount(tenantId, callerId, MOCK_PROVIDER, externalAccountId, displayName);
+	}
+
+	@Transactional
+	public CloudAccount registerAccount(long tenantId, long callerId, String provider, String externalAccountId,
+			String displayName) {
+		if (provider == null || !PROVIDERS.contains(provider)) {
+			throw new IllegalArgumentException("Unsupported cloud provider: " + provider);
+		}
 		tenantMemberService.requireTenantAdmin(tenantId, callerId);
 		LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS);
 		CloudAccount account = new CloudAccount();
 		account.setTenantId(tenantId);
-		account.setProvider(MOCK_PROVIDER);
+		account.setProvider(provider);
 		account.setExternalAccountId(externalAccountId);
 		account.setDisplayName(displayName);
 		account.setCreatedAt(now);

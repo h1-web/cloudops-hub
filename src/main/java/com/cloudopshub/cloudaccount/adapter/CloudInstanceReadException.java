@@ -8,11 +8,16 @@ public class CloudInstanceReadException extends RuntimeException {
 		this.reason = reason;
 	}
 
+	public CloudInstanceReadException(Reason reason, String message, Throwable cause) {
+		super(message, cause);
+		this.reason = reason;
+	}
+
 	public Reason reason() {
 		return reason;
 	}
 
 	public enum Reason {
-		MOCK_FAILURE, UNSUPPORTED_PROVIDER
+		MOCK_FAILURE, UNSUPPORTED_PROVIDER, HTTP_READ_FAILED, INVALID_RESPONSE
 	}
 }

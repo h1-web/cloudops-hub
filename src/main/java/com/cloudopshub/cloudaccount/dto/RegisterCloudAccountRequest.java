@@ -1,6 +1,5 @@
 package com.cloudopshub.cloudaccount.dto;
 
-import com.cloudopshub.cloudaccount.service.CloudAccountService;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
@@ -8,7 +7,7 @@ import org.hibernate.validator.constraints.CodePointLength;
 import tools.jackson.databind.JsonNode;
 
 public record RegisterCloudAccountRequest(
-		@NotBlank @Pattern(regexp = CloudAccountService.MOCK_PROVIDER) String provider,
+		@NotBlank @Pattern(regexp = "MOCK|HTTP") String provider,
 		@NotBlank @Pattern(regexp = "[A-Za-z0-9._-]{1,128}") String externalAccountId,
 		@NotBlank @CodePointLength(max = 128) String displayName) {
 	private static final java.util.regex.Pattern EDGE_WHITESPACE = java.util.regex.Pattern.compile(
