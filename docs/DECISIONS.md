@@ -71,4 +71,18 @@
 | 有限角色复核和人工恢复 | 首查、自动复核共用 10 秒上限。超时或明确失败可人工重查。挂载和请求绑定企业，切换时取消旧操作与角色读取。 | 角色重新确认前收起管理员入口。实际浏览器验证首次登录、复核超时、旧请求取消、单次自动复核和真实 `401`。 |
 | 外置前端产物，由正式 JAR 同源提供 | 使用 Spring Boot 静态资源配置提供同一检出的 Vite `dist`，API 仍走 `/api/v1`。用专用账号在一次性初始化步骤迁移并造数，正式应用只带运行账号。 | 同一 Spring Boot 进程提供页面和 API。回环 HTTP 演示单独关闭 Secure Cookie，正式应用默认值保持开启。正式部署和干净复验均验证资源、会话、CSRF 和双企业业务链路。 [部署说明](DEPLOYMENT.md) |
 
+## S1 · CI 与工程纪律（2026-12-18）
+
+Day 25 交付后由项目负责人确认的含金量优化首个切片。目标不是新业务，而是把已经写进 [AGENTS.md](../AGENTS.md) 的口头规范变成可执行的检查，并把只能在本机跑的证据变成可复现的流水线。
+
+| 决策 | 背景与采用方案 | 取舍及验证依据 |
+| --- | --- | --- |
+| GitHub Actions 流水线 | 仓库此前没有任何 CI，验证依赖本机 PowerShell、手工环境变量和仓库外证据。新增 `.github/workflows/ci.yml`：后端 `mvnw test`（含 MySQL 集成）、前端 `pnpm install --frozen-lockfile && pnpm run build` 两步独立 job。 | 不在本地复制一套“类 CI”脚本，直接把仓库入口作为门禁。当前本机无 Node/Docker 环境，流水线本身将在首次推送后由远端验证；本轮不宣称已跑通。 |
+| Testcontainers 作为集成测试默认底座 | 集成测试目前要求外部 `CLOUDOPS_MYSQL_IT_URL` 等 5 个环境变量；换机器或新贡献者无法跑。新增 `testcontainers-mysql` 测试依赖与一个共享的测试数据源启动器：**优先使用已有 `CLOUDOPS_MYSQL_IT_*`（保持本机/CI 的既有验收路径不变），未设置时启动 MySQL 8.0.42 容器并注册 `spring.datasource.*` / `spring.flyway.*` 属性**。 | 不改变原有 `mysql-it` profile 与 `EnabledIfSystemProperty` 开关——有 Docker 的环境由显式属性启用，无 Docker 的本机继续按旧方式跳过。容器起不来时给出包含缺失环境变量与 Docker 不可用的明确诊断，而不是静默跳过。验证：本机无 Docker，只验证回退与诊断分支，容器路径由 CI 验证。 |
+| ArchUnit 架构守卫 | 多个 Controller 各自复制了私有 `ApiError` record 与 `error()` 方法，与“统一映射”的规范不一致；领域间也无人阻止 Controller 直接引用 Mapper。新增 `ArchitectureTest`：禁止 `controller` 包直接依赖 `mapper` 包；禁止 `dto` 包出现 MyBatis/JPA 实体注解；禁止在 controller 中声明第二个 `ApiError`/错误响应 record；禁止跨领域直接访问对方 Mapper（`identity`/`tenant`/`cloudaccount`/`inventory`/`sync`/`audit` 的 controller、service、dto不得 import 其他领域 mapper）。 | 先写失败测试再看它引出的违规，比先改代码后补规范更可信。允许 `common` 与同领域 mapper 被本领域 service 使用；`SyncJobController` 等引用 `CloudAccountNotFoundException`（公开 Service 异常）不受限。 |
+| 统一错误响应与 ID 解析 | 新增 `common.web.ApiErrorResponse` 与 `common.web.ApiResponses.error(...)`，替换 5 个 Controller、2 个 advice 和 `ApiSecurityConfiguration` 里的私有副本；`TenantMemberController` 与 `TenantController` 改用 `ApiQueryParameters.parseId`，使所有接口统一无前导零 ID 规则。 | 保留 `TenantController` 返回 `ApiErrorResponse` 的现有字段名 `code`/`message`，前端无需改动。旧的 `/tenants/007/...` 从“可接受”变为 `400 INVALID_TENANT_ID`，与 Day 8 契约的文字（正整数）和其余接口一致——该行为是收口的一部分，已在测试中显式锁定。 |
+| 叙事诚实化 | `PROGRESS.md`/`ROADMAP.md`/`PROJECT_CONTEXT.md` 开头维持“25 个开发日的计划口径”，但新增一段说明：项目由 AI 协作生成，git 首次提交 2026-12-05、最终交付提交 2026-12-13（共 9 个日历日、33 个提交），25 是开发日计划与学习节奏，不是自然日历天数。 | 对面试者、协作者和未来的自己诚实；不删除原有 Day 验收证据，只补充口径说明。 |
+
+**未纳入本切片**（留待后续切片，各自 1–2 会话闭环）：V10 审计扩展与成员角色变更并发不变量、调度公平性与 `SKIP LOCKED`、审计过滤索引与基准、真实 HTTP 适配器、凭据加密、可观测性、Spring Session 多实例、Playwright/k6。
+
 变更已采纳的技术路线时，记录日期、背景、考虑过的选项、取舍、落地状态和相关提交。保留原决策与新决策的关系，便于追溯已有实现。

@@ -1,7 +1,8 @@
 package com.cloudopshub.tenant.controller;
 
+import com.cloudopshub.common.web.ApiErrorResponse;
+import com.cloudopshub.common.web.ApiResponses;
 import com.cloudopshub.identity.security.PlatformUserDetails;
-import com.cloudopshub.tenant.dto.ApiErrorResponse;
 import com.cloudopshub.tenant.dto.CreateTenantRequest;
 import com.cloudopshub.tenant.dto.CreateTenantResponse;
 import com.cloudopshub.tenant.service.TenantCodeConflictException;
@@ -54,7 +55,6 @@ public class TenantController {
 	}
 
 	private static ResponseEntity<ApiErrorResponse> error(HttpStatus status, String code, String message) {
-		return ResponseEntity.status(status).cacheControl(CacheControl.noStore())
-				.body(new ApiErrorResponse(code, message));
+		return ApiResponses.error(status, code, message);
 	}
 }

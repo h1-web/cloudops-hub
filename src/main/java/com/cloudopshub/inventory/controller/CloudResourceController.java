@@ -3,6 +3,8 @@ package com.cloudopshub.inventory.controller;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import com.cloudopshub.common.web.ApiErrorResponse;
+import com.cloudopshub.common.web.ApiResponses;
 import com.cloudopshub.cloudaccount.service.CloudAccountNotFoundException;
 import com.cloudopshub.identity.security.PlatformUserDetails;
 import com.cloudopshub.inventory.dto.CloudResourceListRequest;
@@ -62,19 +64,17 @@ public class CloudResourceController {
 	}
 
 	@ExceptionHandler(TenantMembershipRequiredException.class)
-	ResponseEntity<ApiError> membershipRequired() {
+	ResponseEntity<ApiErrorResponse> membershipRequired() {
 		return error(HttpStatus.FORBIDDEN, "TENANT_MEMBERSHIP_REQUIRED", "无权访问目标租户");
 	}
 
 	@ExceptionHandler(CloudAccountNotFoundException.class)
-	ResponseEntity<ApiError> accountNotFound() {
+	ResponseEntity<ApiErrorResponse> accountNotFound() {
 		return error(HttpStatus.NOT_FOUND, "CLOUD_ACCOUNT_NOT_FOUND", "云账号不存在");
 	}
 
-	private static ResponseEntity<ApiError> error(HttpStatus status, String code, String message) {
-		return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(new ApiError(code, message));
+	private static ResponseEntity<ApiErrorResponse> error(HttpStatus status, String code, String message) {
+		return ApiResponses.error(status, code, message);
 	}
 
-	private record ApiError(String code, String message) {
-	}
 }

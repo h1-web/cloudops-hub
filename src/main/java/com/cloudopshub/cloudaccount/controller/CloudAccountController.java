@@ -1,5 +1,7 @@
 package com.cloudopshub.cloudaccount.controller;
 
+import com.cloudopshub.common.web.ApiErrorResponse;
+import com.cloudopshub.common.web.ApiResponses;
 import com.cloudopshub.cloudaccount.dto.CloudAccountPageResponse;
 import com.cloudopshub.cloudaccount.dto.CloudAccountResponse;
 import com.cloudopshub.cloudaccount.dto.RegisterCloudAccountRequest;
@@ -79,37 +81,35 @@ public class CloudAccountController {
 
 	@ExceptionHandler({MethodArgumentNotValidException.class, HttpMessageNotReadableException.class,
 			HttpMediaTypeNotSupportedException.class})
-	ResponseEntity<ApiError> invalidAccountInput() {
+	ResponseEntity<ApiErrorResponse> invalidAccountInput() {
 		return error(HttpStatus.BAD_REQUEST, "INVALID_CLOUD_ACCOUNT_INPUT", "请提供有效的模拟云账号信息");
 	}
 
 	@ExceptionHandler(TenantAdminRequiredException.class)
-	ResponseEntity<ApiError> adminRequired() {
+	ResponseEntity<ApiErrorResponse> adminRequired() {
 		return error(HttpStatus.FORBIDDEN, "TENANT_ADMIN_REQUIRED", "需要目标企业的管理员权限");
 	}
 
 	@ExceptionHandler(TenantMembershipRequiredException.class)
-	ResponseEntity<ApiError> membershipRequired() {
+	ResponseEntity<ApiErrorResponse> membershipRequired() {
 		return error(HttpStatus.FORBIDDEN, "TENANT_MEMBERSHIP_REQUIRED", "无权访问目标租户");
 	}
 
 	@ExceptionHandler(CloudAccountAlreadyExistsException.class)
-	ResponseEntity<ApiError> alreadyExists() {
+	ResponseEntity<ApiErrorResponse> alreadyExists() {
 		return error(HttpStatus.CONFLICT, "CLOUD_ACCOUNT_ALREADY_EXISTS", "该云账号已登记");
 	}
 
-	private static ResponseEntity<ApiError> authenticationRequired() {
+	private static ResponseEntity<ApiErrorResponse> authenticationRequired() {
 		return error(HttpStatus.UNAUTHORIZED, "AUTHENTICATION_REQUIRED", "需要已认证的调用方身份");
 	}
 
-	private static ResponseEntity<ApiError> invalidTenantId() {
+	private static ResponseEntity<ApiErrorResponse> invalidTenantId() {
 		return error(HttpStatus.BAD_REQUEST, "INVALID_TENANT_ID", "租户 ID 必须是有效的正整数");
 	}
 
-	private static ResponseEntity<ApiError> error(HttpStatus status, String code, String message) {
-		return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(new ApiError(code, message));
+	private static ResponseEntity<ApiErrorResponse> error(HttpStatus status, String code, String message) {
+		return ApiResponses.error(status, code, message);
 	}
 
-	private record ApiError(String code, String message) {
-	}
 }

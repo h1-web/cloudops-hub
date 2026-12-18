@@ -1,6 +1,6 @@
 package com.cloudopshub.identity.security;
 
-import com.cloudopshub.identity.security.ApiSecurityConfiguration.ApiError;
+import com.cloudopshub.common.web.ApiErrorResponse;
 import com.cloudopshub.identity.security.ApiSecurityConfiguration.CurrentUserResponse;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -23,7 +23,7 @@ public class AuthenticationController {
 		PlatformUserDetails user = PlatformUserDetails.authenticatedUser(authentication).orElse(null);
 		if (user == null) {
 			return ResponseEntity.status(HttpStatus.UNAUTHORIZED).cacheControl(CacheControl.noStore())
-					.body(new ApiError("AUTHENTICATION_REQUIRED", "需要已认证的调用方身份"));
+					.body(new ApiErrorResponse("AUTHENTICATION_REQUIRED", "需要已认证的调用方身份"));
 		}
 		return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(CurrentUserResponse.from(user));
 	}

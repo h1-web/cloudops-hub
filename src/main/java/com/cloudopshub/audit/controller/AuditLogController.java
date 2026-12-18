@@ -2,6 +2,8 @@ package com.cloudopshub.audit.controller;
 
 import com.cloudopshub.audit.dto.AuditLogPageResponse;
 import com.cloudopshub.audit.service.AuditLogQueryService;
+import com.cloudopshub.common.web.ApiErrorResponse;
+import com.cloudopshub.common.web.ApiResponses;
 import com.cloudopshub.identity.security.PlatformUserDetails;
 import com.cloudopshub.tenant.service.TenantAdminRequiredException;
 import org.springframework.http.CacheControl;
@@ -48,14 +50,11 @@ public class AuditLogController {
 	}
 
 	@ExceptionHandler(TenantAdminRequiredException.class)
-	ResponseEntity<ApiError> adminRequired() {
+	ResponseEntity<ApiErrorResponse> adminRequired() {
 		return error(HttpStatus.FORBIDDEN, "TENANT_ADMIN_REQUIRED", "需要目标企业的管理员权限");
 	}
 
-	private static ResponseEntity<ApiError> error(HttpStatus status, String code, String message) {
-		return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(new ApiError(code, message));
-	}
-
-	private record ApiError(String code, String message) {
+	private static ResponseEntity<ApiErrorResponse> error(HttpStatus status, String code, String message) {
+		return ApiResponses.error(status, code, message);
 	}
 }

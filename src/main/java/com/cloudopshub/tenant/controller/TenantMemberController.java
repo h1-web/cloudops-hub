@@ -1,12 +1,11 @@
 package com.cloudopshub.tenant.controller;
 
-import java.util.regex.Pattern;
-
+import com.cloudopshub.common.web.ApiErrorResponse;
+import com.cloudopshub.common.web.ApiResponses;
 import com.cloudopshub.identity.security.PlatformUserDetails;
 import com.cloudopshub.identity.security.PlatformUserPrincipal;
 import com.cloudopshub.tenant.dto.AddTenantMemberRequest;
 import com.cloudopshub.tenant.dto.AddTenantMemberResponse;
-import com.cloudopshub.tenant.dto.ApiErrorResponse;
 import com.cloudopshub.tenant.dto.MyTenantRoleResponse;
 import com.cloudopshub.tenant.dto.MyTenantsResponse;
 import com.cloudopshub.tenant.entity.TenantRole;
@@ -29,10 +28,10 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
+import static com.cloudopshub.common.web.ApiQueryParameters.parseId;
+
 @RestController
 public class TenantMemberController {
-
-	private static final Pattern TENANT_ID = Pattern.compile("[0-9]+");
 
 	private final TenantMemberService tenantMemberService;
 
@@ -57,8 +56,8 @@ public class TenantMemberController {
 			return authenticationRequired();
 		}
 
-		long targetTenantId = parseTenantId(tenantId);
-		if (targetTenantId <= 0) {
+		Long targetTenantId = parseId(tenantId);
+		if (targetTenantId == null) {
 			return invalidTenantId();
 		}
 
@@ -74,8 +73,8 @@ public class TenantMemberController {
 		if (caller == null) {
 			return authenticationRequired();
 		}
-		long targetTenantId = parseTenantId(tenantId);
-		if (targetTenantId <= 0) {
+		Long targetTenantId = parseId(tenantId);
+		if (targetTenantId == null) {
 			return invalidTenantId();
 		}
 		var added = tenantMemberService.addExistingUser(targetTenantId, caller.userId(), input.username());
@@ -114,17 +113,6 @@ public class TenantMemberController {
 				.orElse(null);
 	}
 
-	private static long parseTenantId(String tenantId) {
-		if (!TENANT_ID.matcher(tenantId).matches()) {
-			return 0;
-		}
-		try {
-			return Long.parseLong(tenantId);
-		} catch (NumberFormatException exception) {
-			return 0;
-		}
-	}
-
 	private static ResponseEntity<ApiErrorResponse> authenticationRequired() {
 		return error(HttpStatus.UNAUTHORIZED, "AUTHENTICATION_REQUIRED", "需要已认证的调用方身份");
 	}
@@ -134,7 +122,6 @@ public class TenantMemberController {
 	}
 
 	private static ResponseEntity<ApiErrorResponse> error(HttpStatus status, String code, String message) {
-		return ResponseEntity.status(status).cacheControl(CacheControl.noStore())
-				.body(new ApiErrorResponse(code, message));
+		return ApiResponses.error(status, code, message);
 	}
 }

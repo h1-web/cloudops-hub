@@ -2,6 +2,8 @@ package com.cloudopshub.sync.controller;
 
 import java.util.regex.Pattern;
 
+import com.cloudopshub.common.web.ApiErrorResponse;
+import com.cloudopshub.common.web.ApiResponses;
 import com.cloudopshub.cloudaccount.service.CloudAccountNotFoundException;
 import com.cloudopshub.identity.security.PlatformUserDetails;
 import com.cloudopshub.sync.dto.RetrySyncJobRequest;
@@ -108,31 +110,29 @@ public class SyncJobController {
 	}
 
 	@ExceptionHandler(HttpMessageNotReadableException.class)
-	ResponseEntity<ApiError> invalidRetryRequest() {
+	ResponseEntity<ApiErrorResponse> invalidRetryRequest() {
 		return error(HttpStatus.BAD_REQUEST, "INVALID_SYNC_JOB_EXECUTION_NUMBER", "执行编号必须是正整数");
 	}
 
 	@ExceptionHandler(TenantMembershipRequiredException.class)
-	ResponseEntity<ApiError> membershipRequired() {
+	ResponseEntity<ApiErrorResponse> membershipRequired() {
 		return error(HttpStatus.FORBIDDEN, "TENANT_MEMBERSHIP_REQUIRED", "无权访问目标租户");
 	}
 
 	@ExceptionHandler(TenantAdminRequiredException.class)
-	ResponseEntity<ApiError> adminRequired() {
+	ResponseEntity<ApiErrorResponse> adminRequired() {
 		return error(HttpStatus.FORBIDDEN, "TENANT_ADMIN_REQUIRED", "需要目标企业的管理员权限");
 	}
 
 	@ExceptionHandler(CloudAccountNotFoundException.class)
-	ResponseEntity<ApiError> accountNotFound() {
+	ResponseEntity<ApiErrorResponse> accountNotFound() {
 		return error(HttpStatus.NOT_FOUND, "CLOUD_ACCOUNT_NOT_FOUND", "云账号不存在");
 	}
 
-	private static ResponseEntity<ApiError> error(HttpStatus status, String code, String message) {
-		return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(new ApiError(code, message));
+	private static ResponseEntity<ApiErrorResponse> error(HttpStatus status, String code, String message) {
+		return ApiResponses.error(status, code, message);
 	}
 
-	private record ApiError(String code, String message) {
-	}
 
 	private record RetryResponse(String syncJobId, int executionNumber, String status) {
 	}

@@ -23,6 +23,8 @@ import org.springframework.security.web.csrf.CsrfException;
 import org.springframework.security.web.csrf.HttpSessionCsrfTokenRepository;
 import tools.jackson.databind.ObjectMapper;
 
+import com.cloudopshub.common.web.ApiErrorResponse;
+
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 public class ApiSecurityConfiguration {
@@ -47,11 +49,11 @@ public class ApiSecurityConfiguration {
 				.csrf(csrf -> csrf.csrfTokenRepository(new HttpSessionCsrfTokenRepository()))
 				.exceptionHandling(errors -> errors
 						.authenticationEntryPoint((request, response, exception) -> writeJson(json, response,
-								HttpStatus.UNAUTHORIZED, new ApiError("AUTHENTICATION_REQUIRED", "需要已认证的调用方身份")))
+								HttpStatus.UNAUTHORIZED, new ApiErrorResponse("AUTHENTICATION_REQUIRED", "需要已认证的调用方身份")))
 						.accessDeniedHandler((request, response, exception) -> writeJson(json, response,
 								HttpStatus.FORBIDDEN, exception instanceof CsrfException
-										? new ApiError("CSRF_INVALID", "CSRF Token 缺失或无效")
-										: new ApiError("ACCESS_DENIED", "无权访问目标接口"))))
+										? new ApiErrorResponse("CSRF_INVALID", "CSRF Token 缺失或无效")
+										: new ApiErrorResponse("ACCESS_DENIED", "无权访问目标接口"))))
 				.formLogin(form -> form.loginPage("/login").loginProcessingUrl(LOGIN)
 						.authenticationDetailsSource(request -> {
 							String contentType = request.getContentType();
@@ -66,7 +68,7 @@ public class ApiSecurityConfiguration {
 							writeJson(json, response, HttpStatus.OK, CurrentUserResponse.from(user));
 						})
 						.failureHandler((request, response, exception) -> writeJson(json, response,
-									HttpStatus.UNAUTHORIZED, new ApiError("INVALID_CREDENTIALS", "用户名或密码无效"))))
+									HttpStatus.UNAUTHORIZED, new ApiErrorResponse("INVALID_CREDENTIALS", "用户名或密码无效"))))
 				.logout(logout -> logout.logoutUrl(LOGOUT).deleteCookies("JSESSIONID")
 						.logoutSuccessHandler((request, response, authentication) -> {
 							response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
@@ -82,9 +84,6 @@ public class ApiSecurityConfiguration {
 		response.setContentType(MediaType.APPLICATION_JSON_VALUE);
 		response.setCharacterEncoding(StandardCharsets.UTF_8.name());
 		response.getWriter().write(json.writeValueAsString(body));
-	}
-
-	record ApiError(String code, String message) {
 	}
 
 	record CurrentUserResponse(long userId, String username) {

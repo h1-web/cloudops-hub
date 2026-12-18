@@ -2,7 +2,9 @@
 
 基线核对日期为 2026-12-06，核对时分支为 `main`，HEAD 为 `22d9217`。阶段目标见 [ROADMAP.md](ROADMAP.md)。
 
-当前已完成 **25/25 个工作日（100%）**。第五周质量回归、修复、正式同源启动、干净复现和最终演示均通过。 [Day 25 最终交付](#day-25--最终演示与交付) · [部署手册](DEPLOYMENT.md) · [路线图](ROADMAP.md)
+当前已完成 **25/25 个开发日（100%）**。第五周质量回归、修复、正式同源启动、干净复现和最终演示均通过。 [Day 25 最终交付](#day-25--最终演示与交付) · [部署手册](DEPLOYMENT.md) · [路线图](ROADMAP.md)
+
+> **口径说明（2026-12-18 补充）：** 本项目的交付由项目负责人与 AI 协作完成，没有手工逐行编写代码。文档中的“Day N”是开发日计划与学习节奏，不是自然日历天数；仓库实际 `git log` 首次提交为 2026-12-05、最终交付提交为 2026-12-13（9 个日历日、33 个提交）。保留原 Day 验收记录与证据边界，仅补充此口径，避免把计划口径当作日历事实。
 
 ## 已完成
 
@@ -545,3 +547,44 @@ Day 22 优先复现两个长时间无响应场景，并补查键盘和错误状�
 ## 后续更新
 
 每次完成开发任务后记录日期、任务、可核实成果、实际检查、未覆盖项和下一步。先保留原始验证结果，再据此更新状态。有提交时附短哈希，有阻塞时注明解除条件。
+
+## S1 · CI 与工程纪律（2026-12-18）
+
+Day 25 交付后首个含金量优化切片，目标见 [S1 决策](DECISIONS.md#s1--ci-与工程纪律2026-12-18)。无新业务功能、无数据库迁移。
+
+### 实际改动
+
+- 新增 `.github/workflows/ci.yml`：`backend`（Maven 测试，`-Dcloudops.mysql.integration=true -Dcloudops.demo.init=false`）与 `frontend`（`pnpm install --frozen-lockfile` + `pnpm run build`）两个 job。
+- `pom.xml` 新增测试依赖：`archunit-junit5:1.4.1`、`testcontainers-mysql`、`testcontainers-jdbc`（Testcontainers 版本由 Spring Boot 4.0.10 BOM 管理为 2.0.5）。
+- 新增 `common.web.ApiErrorResponse` 与 `common.web.ApiResponses.error(...)`；删除 6 份重复的私有 `ApiError` record（5 个 Controller + `ApiSecurityConfiguration`）与 `tenant.dto.ApiErrorResponse`，并迁移 `AuditWriteExceptionHandler`、`AuthenticationController`、`TenantController`、`TenantMemberController` 使用共享类型。
+- `TenantMemberController` 删除自有 `Pattern "[0-9]+"` + `parseTenantId`，改调 `ApiQueryParameters.parseId`；所有接口统一“无前导零正整数”ID 规则。`docs/PROJECT_CONTEXT.md` 角色查询契约同步注明 `007` 返回 400。
+- 新增 `src/test/java/com/cloudopshub/ArchitectureTest.java`（6 项）：Controller 不得依赖 Mapper、Service 不得依赖 Controller、`common` 不得依赖业务领域、领域间不得访问他人 Mapper、`ApiError` 私有副本必须为 0 且 `common.web.ApiErrorResponse` 恰好 1 个、Controller 源码不得自带 ID 正则。
+- 新增 `testsupport.MySqlTestContainerExtension`（`META-INF/services` 注册的 JUnit 扩展）：`@ActiveProfiles("mysql-it")` 的测试在未设置 `CLOUDOPS_MYSQL_IT_URL` 时自动启动 `mysql:8.0.42` 容器并经系统属性供 `application-mysql-it.properties` 解析；已有环境变量优先，容器起不来时抛带两个修复选项的 `IllegalStateException`。
+- 新增 `testsupport.MySqlTestContainerExtensionTest`：本机无 Docker 时断言诊断消息同时包含 `CLOUDOPS_MYSQL_IT_URL` 与 `Docker daemon`。
+- `TenantMemberControllerTest` 的无效 ID 参数化用例补入 `"007"`，锁定无前导零契约。
+- `docs/PROGRESS.md` 开头与 `docs/ROADMAP.md`、`docs/PROJECT_CONTEXT.md` 头部补“口径说明”：25 个开发日是计划口径，git 日历跨度为 2026-12-05 至 2026-12-13（9 天、33 提交），项目由 AI 协作生成、无手工逐行代码。
+
+### 实际检查
+
+- 先红：新增 `ArchitectureTest` 首次运行 `errorResponsesUseTheSingleSharedType` 与 `controllersDoNotDeclareTheirOwnIdParsingRule` 失败（6 个 `ApiError` 副本、2 处 Controller 自带 ID 正则）。
+- 浏览器与 Docker 不在本机可用环境；未运行 `pnpm run build`（本机无 Node/pnpm）与 MySQL 集成测试（本机无 Docker、未设置 `CLOUDOPS_MYSQL_IT_*`）。
+
+### 验证命令与结果
+
+```powershell
+.\mvnw.cmd --offline --batch-mode --no-transfer-progress `
+  '-Dcloudops.mysql.integration=false' '-Dcloudops.demo.init=false' test
+```
+
+| 范围 | 总数 | 通过 | 跳过 | 失败 | 错误 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| S1 后无数据库全量回归 | 252 | 201 | 51 | 0 | 0 |
+
+25 个测试类（含新增 `ArchitectureTest` 6 项与 `MySqlTestContainerExtensionTest` 1 项）；51 项跳过均为按开关跳过的 MySQL 集成与演示账号初始化测试。`ArchitectureTest` 先红后绿，`TenantMemberControllerTest` 30 项通过（含 `007`）。
+
+### 未覆盖项与下一步
+
+- CI 与 Testcontainers 的**容器路径**尚未由本机验证，需首次推送后看 GitHub Actions 结果；本机仅验证了无 Docker 时的回退诊断分支。
+- 前端构建与浏览器冒烟未在本轮重跑（本机无 Node/pnpm）。
+- 工作区原有未提交内容（`AGENTS.md` 重写、`.agents/`、一个异常命名的未跟踪文件）未纳入本轮提交。
+- 下一步：推送后观察 CI 绿态；随后进入 S2（V10 审计扩展与成员角色变更并发不变量），每项仍按「ADR → 失败测试 → 实现 → PROGRESS」闭环。

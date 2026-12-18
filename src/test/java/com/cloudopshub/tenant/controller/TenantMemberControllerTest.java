@@ -101,7 +101,7 @@ class TenantMemberControllerTest {
 	}
 
 	@ParameterizedTest
-	@ValueSource(strings = {"abc", "0", "-1", "9223372036854775808"})
+	@ValueSource(strings = {"abc", "0", "-1", "9223372036854775808", "007"})
 	void rejectsInvalidTenantIdForAuthenticatedCaller(String tenantId) throws Exception {
 		expectError(mockMvc.perform(get(ENDPOINT, tenantId).with(user(XIAOLIN))), HttpStatus.BAD_REQUEST,
 				"INVALID_TENANT_ID", "租户 ID 必须是有效的正整数");
