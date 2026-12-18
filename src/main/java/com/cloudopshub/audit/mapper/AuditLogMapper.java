@@ -33,6 +33,21 @@ public interface AuditLogMapper {
 			       outcome, reason_code AS reasonCode
 			FROM audit_log
 			WHERE tenant_id = #{tenantId}
+			<if test="action != null">
+			  AND action = #{action}
+			</if>
+			<if test="outcome != null">
+			  AND outcome = #{outcome}
+			</if>
+			<if test="targetType != null">
+			  AND target_type = #{targetType}
+			</if>
+			<if test="occurredFrom != null">
+			  AND occurred_at &gt;= #{occurredFrom}
+			</if>
+			<if test="occurredTo != null">
+			  AND occurred_at &lt;= #{occurredTo}
+			</if>
 			<if test="beforeId != null">
 			  AND id &lt; #{beforeId}
 			</if>
@@ -41,6 +56,8 @@ public interface AuditLogMapper {
 			</script>
 			""")
 	List<AuditLogRow> selectTenantPage(@Param("tenantId") long tenantId, @Param("beforeId") Long beforeId,
+			@Param("action") Action action, @Param("outcome") Outcome outcome, @Param("targetType") TargetType targetType,
+			@Param("occurredFrom") LocalDateTime occurredFrom, @Param("occurredTo") LocalDateTime occurredTo,
 			@Param("rowLimit") int rowLimit);
 
 	record AuditLogRow(long id, long tenantId, LocalDateTime occurredAt, ActorType actorType, Long actorUserId,

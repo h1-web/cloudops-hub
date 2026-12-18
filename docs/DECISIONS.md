@@ -112,4 +112,17 @@ Day 9/10 只实现创建企业与添加已有成员；`docs/PROJECT_CONTEXT.md` 
 
 **未纳入本切片**：成员变更审计（见上）、成员列表接口与前端成员管理页面、成员邀请/所有权验证、调度公平性、审计过滤索引与基准、真实 HTTP 适配器、凭据加密、可观测性、Spring Session 多实例、Playwright/k6。
 
+## S4 · 审计查询过滤与复合索引（2026-12-18）
+
+S3 之后的切片：让管理员按动作、结果、对象类型与时间范围筛选审计记录，并配上可解释的复合索引；不改写既有分页契约，不引入新依赖或新基础设施。
+
+| 决策 | 背景与采用方案 | 取舍及验证依据 |
+| --- | --- | --- |
+| 查询参数契约 | `GET /api/v1/tenants/{tenantId}/audit-logs` 新增可选参数：`action`（`AuditEvent.Action` 枚举名）、`outcome`（`SUCCEEDED`/`FAILED`）、`targetType`（`CLOUD_ACCOUNT`/`SYNC_JOB`/`TENANT`/`TENANT_MEMBER`）、`occurredFrom`、`occurredTo`（UTC ISO 8601 时间，可带 `Z` 或偏移；按 UTC 解析）。参数按 AND 组合，与既有 `limit`、`beforeId` 并存；分页仍按 `id DESC`，过滤不改变 `nextCursor` 语义。任一参数格式或取值非法、`occurredFrom` 晚于 `occurredTo` 时返回 `400 INVALID_QUERY_PARAMETERS`。 | 枚举、时间点复用现有错误码，不新增“每类参数一个错误码”的扩散；`action` 与 `targetType` 的枚举集合由后端枚举约束（`valueOf` 解析失败即 400），避免客户端自由字符串。时间解析用 `Instant.parse`，拒绝无时区的本地时间文本。OCR 类文本搜索（`message`、失败原因）不在本切片。 |
+| SQL 与索引 | `AuditLogMapper.selectTenantPage` 改为 `<script>` 动态条件：`tenant_id = ?` 必选，其余按非空追加（`AND action = ?`、`AND outcome = ?`、`AND target_type = ?`、`AND occurred_at >= ?`、`AND occurred_at <= ?`、`AND id < ?`）；`ORDER BY id DESC LIMIT ?`，参数全部绑定。新增 `V11__add_audit_log_filter_indexes.sql`：`(tenant_id, action, id)`、`(tenant_id, outcome, id)`、`(tenant_id, target_type, id)`、`(tenant_id, occurred_at, id)`（`occurred_at` 范围过滤时的范围扫描；时间等值前缀与 `id` 排序前缀按索引列序使用）。 | 不建“万能单列索引”，按查询形状建复合索引；过滤值通常低基数（如 `SUCCEEDED`）时组合选择性一般，但范围/动作过滤能显著减少回表候选。索引数量与写入开销的取舍：审计写入是单行 INSERT，4 个二级索引的开销可接受；若未来枚举扩大或数据量激增再评估覆盖索引 `(tenant_id, action, id, occurred_at, ...)`。验证：`EXPLAIN` 覆盖“无过滤首页”“按 action”“按时间范围”“组合过滤”四类查询（在具备 MySQL 环境时记录；本机无 MySQL，SQL 绑定测试用 MyBatis `Configuration` 验证动态条件与参数顺序）。 |
+| 服务与 DTO 传递 | `AuditLogQueryService.list` 增加过滤参数（可选值对象 `AuditLogFilter`），保持 `requireTenantAdmin` 在最前、`limit + 1` 取行与游标计算不变；`AuditLogController` 负责解析字符串参数为枚举/`Instant` 并映射 400。 | 与现有“Controller 解析输入、Service 授权与查询、Mapper 参数化”的分层一致；参数对象避免 8 个长参数列表。 |
+| 前端与范围 | 前端 `auth.ts` 的 `readAuditLogs` 增加可选过滤参数转发（类型层），`AuditLogsPanel` 的筛选 UI 不在本切片（避免无构建环境下的 UI 大改）；浏览器冒烟未覆盖新过滤参数。 | 本机无 Node/pnpm，无法验证前端构建；API 层参数是可选的、向后兼容，UI 留待后续切片。 |
+
+**未纳入本切片**：审计面板筛选 UI 与浏览器冒烟、`reasonCode`/`actorUserId` 过滤、文本搜索、`EXPLAIN` 基准脚本入库（留待有 MySQL 环境或 CI 补测）、成员变更审计、调度公平性、真实 HTTP 适配器、凭据加密、可观测性、Spring Session 多实例、Playwright/k6。
+
 变更已采纳的技术路线时，记录日期、背景、考虑过的选项、取舍、落地状态和相关提交。保留原决策与新决策的关系，便于追溯已有实现。

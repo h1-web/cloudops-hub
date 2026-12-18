@@ -641,3 +641,30 @@ S2 之后的切片，目标见 [S3 决策](DECISIONS.md#s3--成员角色修改�
 
 - 推送后在 GitHub Actions 验证 S1–S3 全量（含 Testcontainers MySQL、V10 迁移、并发不变量用例）与前端构建。
 - 下一片候选（按含金量排序）：S4 审计过滤（action/targetType/时间范围）+ 复合索引 + 大规模基准；S5 真实 HTTP 适配器 + Resilience4j + WireMock；S6 凭据加密与轮换；S7 可观测性。每片仍按「ADR → 失败测试 → 实现 → PROGRESS → 提交」。
+
+## S4 · 审计查询过滤与复合索引（2026-12-18）
+
+S3 之后的切片，目标见 [S4 决策](DECISIONS.md#s4--审计查询过滤与复合索引2026-12-18)。在既有 `id DESC` 游标分页之上增加可选 AND 筛选与对应复合索引；不改写分页契约，不引入新依赖。
+
+### 实际改动
+
+- 新增 `V11__add_audit_log_filter_indexes.sql`：`(tenant_id, action, id)`、`(tenant_id, outcome, id)`、`(tenant_id, target_type, id)`、`(tenant_id, occurred_at, id)` 四个复合索引。
+- `AuditLogMapper.selectTenantPage` 改为动态 `<script>` 条件：`tenant_id` 必选，`action`/`outcome`/`targetType`/`occurredFrom`/`occurredTo`/`beforeId` 按非空追加并参数化，`ORDER BY id DESC LIMIT ?` 不变。
+- `AuditLogQueryService.list` 增加 `AuditLogFilter`（`action`、`outcome`、`targetType`、`occurredFrom`、`occurredTo`，均可空；`NONE` 常量），`requireTenantAdmin` 仍在最前。
+- `AuditLogController` 新增可选查询参数解析：枚举用 `Enum.valueOf`（大小写敏感），时间用 `Instant.parse` 并截断到微秒后转 UTC `LocalDateTime`；空串、非法值、`occurredFrom > occurredTo` 返回 `400 INVALID_QUERY_PARAMETERS`（校验先于成员查询，不产生任何 DB 调用）。
+- 前端 `frontend/src/auth.ts` 新增 `AuditLogFilters` 类型并让 `readAuditLogs` 可选转发参数；`AuditLogsPanel` 筛选 UI 不在本切片。
+- 测试：`AuditLogQuerySqlTest` 扩为 4 项（无过滤、动作/结果/对象类型、时间范围+游标、省略过滤）；`AuditLogControllerTest` 新增 5 组（过滤透传与分页形状、偏移时间归一 UTC、5 类非法值 400 且无 DB 交互、反向/空值范围 400）；`AuditLogQueryIntegrationTest` 新增 `filtersByActionOutcomeTargetTypeAndOccurredAtRange`（含组合无匹配与非法 action 400，按开关跳过）。
+- `docs/PROJECT_CONTEXT.md` 审计查询契约补充 S4 筛选参数、索引与 400 触发条件；`docs/DECISIONS.md` 追加 S4 ADR。
+
+### 实际检查
+
+- 先红：实现前 `AuditLogControllerTest` 与 `AuditLogQuerySqlTest` 因 `selectTenantPage` 签名不匹配编译失败；实现后一组 SQL 断言过严（`occurred_at` 出现在 SELECT 列表）由测试修正为“仅检查 WHERE 子句”，最终通过。
+- 无数据库全量回归（本机 JDK 17、Maven Wrapper 3.10.2）：
+  `.\mvnw.cmd --offline --batch-mode --no-transfer-progress '-Dcloudops.mysql.integration=false' '-Dcloudops.demo.init=false' test`
+  结果：**283 项，228 通过，55 跳过，0 失败，0 错误**（25 个测试类）；`AuditLogControllerTest` 27 项、`AuditLogQuerySqlTest` 4 项通过。
+- 未覆盖项：本机无 MySQL 与 Docker，V11 索引迁移、`AuditLogQueryIntegrationTest` 新过滤用例与 `EXPLAIN` 基准未在本机执行（`EXPLAIN` 基准脚本亦未入库）；本机无 Node/pnpm，未跑 `pnpm run build` 与浏览器冒烟；过滤 UI 未实现。
+
+### 下一步
+
+- 推送后在 GitHub Actions 验证 V11 迁移与过滤集成用例；有 MySQL 环境时补 `EXPLAIN` 四类查询（无过滤首页、按 action、按时间范围、组合）并记录结果。
+- 下一片候选：S5 真实 HTTP 适配器 + Resilience4j + WireMock；S6 凭据加密与轮换；S7 可观测性；S8 Spring Session 多实例；S9 Playwright 进 CI；S10 k6 基准。

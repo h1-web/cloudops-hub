@@ -70,7 +70,7 @@ class AuditLogControllerTest {
 	@Test
 	void adminUsesDefaultLimitAndReceivesOnlyApprovedFieldsWithExactIds() throws Exception {
 		allow(TenantRole.ADMIN);
-		when(auditLogs.selectTenantPage(TENANT, null, 21)).thenReturn(List.of(
+		when(auditLogs.selectTenantPage(TENANT, null, null, null, null, null, null, 21)).thenReturn(List.of(
 				retryRow(9007199254741003L),
 				new AuditLogRow(9007199254741002L, TENANT, TIME, ActorType.SYSTEM, null,
 						Action.SYNC_EXECUTION_INTERRUPTED, TargetType.SYNC_JOB, Long.MAX_VALUE, REQUESTER, 1,
@@ -99,7 +99,7 @@ class AuditLogControllerTest {
 						""", JsonCompareMode.STRICT));
 		var order = inOrder(members, auditLogs);
 		order.verify(members).selectByTenantAndUser(TENANT, CALLER);
-		order.verify(auditLogs).selectTenantPage(TENANT, null, 21);
+		order.verify(auditLogs).selectTenantPage(TENANT, null, null, null, null, null, null, 21);
 	}
 
 	@Test
@@ -107,8 +107,8 @@ class AuditLogControllerTest {
 		allow(TenantRole.ADMIN);
 		long first = 9007199254741003L;
 		long last = first - 1;
-		when(auditLogs.selectTenantPage(TENANT, Long.MAX_VALUE, 2)).thenReturn(List.of(retryRow(first), retryRow(last)));
-		when(auditLogs.selectTenantPage(TENANT, first, 2)).thenReturn(List.of(retryRow(last)));
+		when(auditLogs.selectTenantPage(TENANT, Long.MAX_VALUE, null, null, null, null, null, 2)).thenReturn(List.of(retryRow(first), retryRow(last)));
+		when(auditLogs.selectTenantPage(TENANT, first, null, null, null, null, null, 2)).thenReturn(List.of(retryRow(last)));
 		mvc.perform(get(ENDPOINT, TENANT).with(user(CALLER_DETAILS)).param("limit", "1")
 					.param("beforeId", Long.toString(Long.MAX_VALUE)))
 				.andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(1))
@@ -123,11 +123,11 @@ class AuditLogControllerTest {
 	@Test
 	void maximumLimitAndEmptyPage() throws Exception {
 		allow(TenantRole.ADMIN);
-		when(auditLogs.selectTenantPage(TENANT, null, 101)).thenReturn(List.of());
+		when(auditLogs.selectTenantPage(TENANT, null, null, null, null, null, null, 101)).thenReturn(List.of());
 		mvc.perform(get(ENDPOINT, TENANT).with(user(CALLER_DETAILS)).param("limit", "100"))
 				.andExpect(status().isOk()).andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
 				.andExpect(content().json("{\"items\":[],\"nextCursor\":null}", JsonCompareMode.STRICT));
-		verify(auditLogs).selectTenantPage(TENANT, null, 101);
+		verify(auditLogs).selectTenantPage(TENANT, null, null, null, null, null, null, 101);
 	}
 
 	@Test
@@ -172,6 +172,64 @@ class AuditLogControllerTest {
 	@Test
 	void rejectsExplicitlyEmptyCursor() throws Exception {
 		error(mvc.perform(get(ENDPOINT, TENANT).with(user(CALLER_DETAILS)).param("beforeId", "")),
+				400, "INVALID_QUERY_PARAMETERS");
+		verifyNoInteractions(members, auditLogs);
+	}
+
+	@Test
+	void forwardsParsedFiltersToTheQueryAndKeepsPaginationShape() throws Exception {
+		allow(TenantRole.ADMIN);
+		var from = LocalDateTime.parse("2026-12-12T02:15:04.123456");
+		var to = LocalDateTime.parse("2026-12-12T03:15:04.123456");
+		when(auditLogs.selectTenantPage(TENANT, null, Action.SYNC_JOB_RETRIED, Outcome.SUCCEEDED,
+				TargetType.SYNC_JOB, from, to, 21)).thenReturn(List.of(retryRow(9007199254741003L)));
+
+		mvc.perform(get(ENDPOINT, TENANT).with(user(CALLER_DETAILS))
+				.param("action", "SYNC_JOB_RETRIED").param("outcome", "SUCCEEDED")
+				.param("targetType", "SYNC_JOB")
+				.param("occurredFrom", "2026-12-12T02:15:04.123456Z")
+				.param("occurredTo", "2026-12-12T03:15:04.123456Z"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.items.length()").value(1))
+				.andExpect(jsonPath("$.items[0].action").value("SYNC_JOB_RETRIED"));
+		verify(auditLogs).selectTenantPage(TENANT, null, Action.SYNC_JOB_RETRIED, Outcome.SUCCEEDED,
+				TargetType.SYNC_JOB, from, to, 21);
+	}
+
+	@Test
+	void acceptsOffsetTimestampsAndNormalizesThemToUtc() throws Exception {
+		allow(TenantRole.ADMIN);
+		var from = LocalDateTime.parse("2026-12-12T02:15:04.123456");
+		when(auditLogs.selectTenantPage(TENANT, null, null, null, null, from, null, 21)).thenReturn(List.of());
+
+		mvc.perform(get(ENDPOINT, TENANT).with(user(CALLER_DETAILS))
+				.param("occurredFrom", "2026-12-12T10:15:04.123456+08:00"))
+				.andExpect(status().isOk());
+		verify(auditLogs).selectTenantPage(TENANT, null, null, null, null, from, null, 21);
+	}
+
+	@ParameterizedTest
+	@CsvSource({
+			"action, NOT_AN_ACTION",
+			"outcome, MAYBE",
+			"targetType, USERS",
+			"occurredFrom, not-a-time",
+			"occurredTo, 2026-12-12 02:15:04"
+	})
+	void rejectsInvalidFilterValuesWithoutQuerying(String parameter, String value) throws Exception {
+		error(mvc.perform(get(ENDPOINT, TENANT).with(user(CALLER_DETAILS)).param(parameter, value)),
+				400, "INVALID_QUERY_PARAMETERS");
+		verifyNoInteractions(members, auditLogs);
+	}
+
+	@Test
+	void rejectsReversedOrExplicitlyEmptyTimeRange() throws Exception {
+		error(mvc.perform(get(ENDPOINT, TENANT).with(user(CALLER_DETAILS))
+				.param("occurredFrom", "2026-12-13T00:00:00Z").param("occurredTo", "2026-12-12T00:00:00Z")),
+				400, "INVALID_QUERY_PARAMETERS");
+		error(mvc.perform(get(ENDPOINT, TENANT).with(user(CALLER_DETAILS)).param("action", "")),
+				400, "INVALID_QUERY_PARAMETERS");
+		error(mvc.perform(get(ENDPOINT, TENANT).with(user(CALLER_DETAILS)).param("occurredFrom", "")),
 				400, "INVALID_QUERY_PARAMETERS");
 		verifyNoInteractions(members, auditLogs);
 	}

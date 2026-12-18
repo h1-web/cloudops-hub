@@ -390,7 +390,8 @@ Day 19 在 `audit` 领域实现了六类业务审计，S2（[V10](../src/main/re
 `GET /api/v1/tenants/{tenantId}/audit-logs` 仅允许目标企业的 `ADMIN`。Controller 从已认证的服务端主体取用户 ID，`AuditLogQueryService` 通过 `TenantMemberService.requireTenantAdmin` 校验，再调用审计 Mapper。客户端提交的用户 ID 或角色不参与授权。 [Controller](../src/main/java/com/cloudopshub/audit/controller/AuditLogController.java) · [查询服务](../src/main/java/com/cloudopshub/audit/service/AuditLogQueryService.java)
 
 - 路径 `tenantId` 和可选 `beforeId` 采用无前导零的十进制正整数，范围为 `1` 至 `9223372036854775807`。省略游标查询首页。可选 `limit` 只接受 ASCII 数字，默认 `20`，范围为 `1–100`，显式空值无效。
-- SQL 始终绑定 `tenant_id`，带游标时追加 `id < beforeId`，按 `id DESC` 读取 `limit + 1` 行。存在额外行时，用最后一条实际返回记录的 ID 作为 `nextCursor`。恰好满页但无额外行时游标为 `null`。空页返回 `{"items":[],"nextCursor":null}`。游标只用作当前企业查询的上界，无需查询游标归属或总数。
+- S4 新增可选筛选参数（AND 组合，均可省略）：`action`（`AuditEvent.Action` 枚举名）、`outcome`（`SUCCEEDED`/`FAILED`）、`targetType`（`CLOUD_ACCOUNT`/`SYNC_JOB`/`TENANT`/`TENANT_MEMBER`）、`occurredFrom`、`occurredTo`（UTC ISO 8601 时间，可带 `Z` 或偏移，按 UTC 解析；闭区间 `>=`、`<=`）。任一参数为空字符串、取值非法或 `occurredFrom` 晚于 `occurredTo` 时返回 `400 INVALID_QUERY_PARAMETERS`（筛选参数无效）且不查询成员。 [S4 决策](DECISIONS.md#s4--审计查询过滤与复合索引2026-12-18)
+- SQL 始终绑定 `tenant_id`，带筛选时追加 `action`/`outcome`/`target_type`/`occurred_at` 条件，带游标时追加 `id < beforeId`，按 `id DESC` 读取 `limit + 1` 行。存在额外行时，用最后一条实际返回记录的 ID 作为 `nextCursor`。恰好满页但无额外行时游标为 `null`。空页返回 `{"items":[],"nextCursor":null}`。游标只用作当前企业查询的上界，无需查询游标归属或总数。V11 为上述筛选新增复合索引 `(tenant_id, action, id)`、`(tenant_id, outcome, id)`、`(tenant_id, target_type, id)`、`(tenant_id, occurred_at, id)`。
 - 响应中所有 `BIGINT` ID 均为十进制字符串，浏览器直接传递原字符串。`occurredAt` 使用 UTC ISO 8601。系统事件的 `actorUserId`、云账号登记的 `requestedByUserId`、不涉及执行轮次的 `executionNumber` 和成功事件的 `reasonCode` 各自返回 `null`。只返回响应 DTO 中列出的公开字段。 [响应 DTO](../src/main/java/com/cloudopshub/audit/dto/AuditLogItemResponse.java)
 
 例如 `GET /api/v1/tenants/101/audit-logs?limit=20&beforeId=801` 可以返回以下末页。
@@ -404,7 +405,7 @@ Day 19 在 `audit` 领域实现了六类业务审计，S2（[V10](../src/main/re
 | 状态 | 错误码与触发条件 |
 | --- | --- |
 | `200` | 管理员查询成功，返回 `items` 和 `nextCursor`。 |
-| `400` | 路径租户 ID 无效返回 `INVALID_TENANT_ID`，游标或页大小无效返回 `INVALID_QUERY_PARAMETERS`。 |
+| `400` | 路径租户 ID 无效返回 `INVALID_TENANT_ID`；游标、页大小或 S4 筛选参数（`action`/`outcome`/`targetType`/`occurredFrom`/`occurredTo`）无效返回 `INVALID_QUERY_PARAMETERS`。 |
 | `401` | 缺少可信认证身份，返回 `AUTHENTICATION_REQUIRED`。 |
 | `403` | 普通成员、非目标企业成员及不存在的企业统一返回 `TENANT_ADMIN_REQUIRED`。 |
 

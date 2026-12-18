@@ -132,6 +132,39 @@ class AuditLogQueryIntegrationTest {
 	}
 
 	@Test
+	void filtersByActionOutcomeTargetTypeAndOccurredAtRange() throws Exception {
+		var adminA = login(fixture.adminA());
+		mvc.perform(get(ENDPOINT, fixture.tenantA()).session(adminA)
+				.param("action", "SYNC_JOB_RETRIED").param("limit", "20"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.items.length()").value(1))
+				.andExpect(jsonPath("$.items[0].auditLogId").value(Long.toString(fixture.retryA())))
+				.andExpect(jsonPath("$.items[0].action").value("SYNC_JOB_RETRIED"));
+		mvc.perform(get(ENDPOINT, fixture.tenantA()).session(adminA)
+				.param("outcome", "FAILED").param("limit", "20"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.items.length()").value(1))
+				.andExpect(jsonPath("$.items[0].action").value("SYNC_EXECUTION_INTERRUPTED"));
+		mvc.perform(get(ENDPOINT, fixture.tenantA()).session(adminA)
+				.param("targetType", "TENANT").param("limit", "20"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.items.length()").value(1))
+				.andExpect(jsonPath("$.items[0].action").value("TENANT_CREATED"));
+		mvc.perform(get(ENDPOINT, fixture.tenantA()).session(adminA)
+				.param("occurredFrom", "2026-12-12T02:15:04.123456Z")
+				.param("occurredTo", "2026-12-12T02:15:04.123456Z").param("limit", "20"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.items.length()").value(1))
+				.andExpect(jsonPath("$.items[0].auditLogId").value(Long.toString(fixture.retryA())));
+		mvc.perform(get(ENDPOINT, fixture.tenantA()).session(adminA)
+				.param("action", "SYNC_JOB_RETRIED").param("outcome", "FAILED").param("limit", "20"))
+				.andExpect(status().isOk())
+				.andExpect(content().json("{\"items\":[],\"nextCursor\":null}", JsonCompareMode.STRICT));
+		mvc.perform(get(ENDPOINT, fixture.tenantA()).session(adminA).param("action", "nope"))
+				.andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_QUERY_PARAMETERS"));
+	}
+
+	@Test
 	void scopesTheQueryEvenWhenUsingAnotherTenantsCursor() throws Exception {
 		var adminA = login(fixture.adminA());
 		var adminB = login(fixture.adminB());

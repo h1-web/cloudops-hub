@@ -235,8 +235,24 @@ function isAuditLogItem(value: unknown, tenantId: string): value is AuditLogItem
     && (item.reasonCode === null || (typeof item.reasonCode === 'string' && item.reasonCode.length > 0))
 }
 
-export async function readAuditLogs(tenantId: string, beforeId: string | undefined, signal: AbortSignal): Promise<AuditLogPage> {
-  const query = beforeId === undefined ? '' : `?${new URLSearchParams({ beforeId })}`
+export type AuditLogFilters = {
+  action?: string
+  outcome?: AuditLogItem['outcome']
+  targetType?: AuditLogItem['targetType']
+  occurredFrom?: string
+  occurredTo?: string
+}
+
+export async function readAuditLogs(tenantId: string, beforeId: string | undefined, signal: AbortSignal,
+  filters: AuditLogFilters = {}): Promise<AuditLogPage> {
+  const parameters = new URLSearchParams()
+  if (beforeId !== undefined) parameters.set('beforeId', beforeId)
+  if (filters.action !== undefined) parameters.set('action', filters.action)
+  if (filters.outcome !== undefined) parameters.set('outcome', filters.outcome)
+  if (filters.targetType !== undefined) parameters.set('targetType', filters.targetType)
+  if (filters.occurredFrom !== undefined) parameters.set('occurredFrom', filters.occurredFrom)
+  if (filters.occurredTo !== undefined) parameters.set('occurredTo', filters.occurredTo)
+  const query = parameters.size === 0 ? '' : `?${parameters}`
   const response = await apiRequest(`/tenants/${encodeURIComponent(tenantId)}/audit-logs${query}`, { signal })
   const page = await response.json()
   if (!Array.isArray(page?.items) || page.items.some((item: unknown) => !isAuditLogItem(item, tenantId))
