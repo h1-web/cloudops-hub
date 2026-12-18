@@ -2,6 +2,8 @@ package com.cloudopshub.tenant.service;
 
 import java.util.Locale;
 
+import com.cloudopshub.audit.entity.AuditEvent;
+import com.cloudopshub.audit.service.AuditLogWriter;
 import com.cloudopshub.common.persistence.MySqlDuplicateKey;
 import com.cloudopshub.tenant.entity.Tenant;
 import com.cloudopshub.tenant.entity.TenantRole;
@@ -14,10 +16,12 @@ import org.springframework.transaction.annotation.Transactional;
 public class TenantService {
 	private final TenantMapper tenantMapper;
 	private final TenantMemberService tenantMemberService;
+	private final AuditLogWriter audit;
 
-	public TenantService(TenantMapper tenantMapper, TenantMemberService tenantMemberService) {
+	public TenantService(TenantMapper tenantMapper, TenantMemberService tenantMemberService, AuditLogWriter audit) {
 		this.tenantMapper = tenantMapper;
 		this.tenantMemberService = tenantMemberService;
+		this.audit = audit;
 	}
 
 	@Transactional
@@ -34,6 +38,7 @@ public class TenantService {
 			throw exception;
 		}
 		tenantMemberService.addMember(tenant.getId(), creatorUserId, TenantRole.ADMIN);
+		audit.append(AuditEvent.tenantCreated(tenant.getId(), creatorUserId));
 		return tenant;
 	}
 }

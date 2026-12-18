@@ -50,7 +50,7 @@ export type AuditLogItem = {
   actorType: 'USER' | 'SYSTEM'
   actorUserId: string | null
   action: string
-  targetType: 'CLOUD_ACCOUNT' | 'SYNC_JOB'
+  targetType: 'CLOUD_ACCOUNT' | 'SYNC_JOB' | 'TENANT' | 'TENANT_MEMBER'
   targetId: string
   requestedByUserId: string | null
   executionNumber: number | null
@@ -227,7 +227,8 @@ function isAuditLogItem(value: unknown, tenantId: string): value is AuditLogItem
     && typeof item.occurredAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(item.occurredAt)
     && Number.isFinite(Date.parse(item.occurredAt))
     && typeof item.action === 'string' && item.action.length > 0
-    && (item.targetType === 'CLOUD_ACCOUNT' || item.targetType === 'SYNC_JOB')
+    && (item.targetType === 'CLOUD_ACCOUNT' || item.targetType === 'SYNC_JOB'
+      || item.targetType === 'TENANT' || item.targetType === 'TENANT_MEMBER')
     && (item.executionNumber === null || (typeof item.executionNumber === 'number'
       && Number.isInteger(item.executionNumber) && item.executionNumber > 0))
     && (item.outcome === 'SUCCEEDED' || item.outcome === 'FAILED')

@@ -74,6 +74,38 @@ class AuditLogWriterTest {
 				new AuditEvent(11, Action.SYNC_EXECUTION_SUCCEEDED, null, 22, 44L, 1, FailureReason.CLOUD_READ_FAILED));
 	}
 
+	@Test
+	void tenantEventsUseTheirApprovedFields() {
+		var created = AuditEvent.tenantCreated(11, 33);
+		var added = AuditEvent.tenantMemberAdded(11, 33, 55);
+		var createdRow = new AuditLog(11, ActorType.USER, 33L, Action.TENANT_CREATED, TargetType.TENANT,
+				11, Outcome.SUCCEEDED, null, null, 0);
+		var addedRow = new AuditLog(11, ActorType.USER, 33L, Action.TENANT_MEMBER_ADDED, TargetType.TENANT_MEMBER,
+				55, Outcome.SUCCEEDED, null, null, 0);
+		when(mapper.insert(createdRow)).thenReturn(1);
+		when(mapper.insert(addedRow)).thenReturn(1);
+
+		writer.append(created);
+		writer.append(added);
+
+		verify(mapper).insert(createdRow);
+		verify(mapper).insert(addedRow);
+	}
+
+	@Test
+	void rejectsTenantEventsWithInvalidActorOrShape() {
+		assertThatIllegalArgumentException().isThrownBy(() ->
+				new AuditEvent(11, Action.TENANT_CREATED, null, 11, null, 0, null));
+		assertThatIllegalArgumentException().isThrownBy(() ->
+				new AuditEvent(11, Action.TENANT_MEMBER_ADDED, 33L, 55, null, 1, null));
+		assertThatIllegalArgumentException().isThrownBy(() ->
+				new AuditEvent(11, Action.TENANT_MEMBER_ADDED, 33L, 55, 77L, 0, null));
+		assertThatIllegalArgumentException().isThrownBy(() ->
+				AuditEvent.tenantCreated(0, 33));
+		assertThatIllegalArgumentException().isThrownBy(() ->
+				AuditEvent.tenantMemberAdded(11, 33, 0));
+	}
+
 	@ParameterizedTest
 	@EnumSource(value = FailureReason.class, mode = EnumSource.Mode.EXCLUDE, names = "SYNC_EXECUTION_INTERRUPTED")
 	void allowsOnlyPublicReasonsForFailedExecution(FailureReason reason) {

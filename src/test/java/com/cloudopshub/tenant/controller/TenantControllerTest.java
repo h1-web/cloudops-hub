@@ -3,6 +3,8 @@ package com.cloudopshub.tenant.controller;
 import java.sql.SQLException;
 import java.util.stream.Stream;
 
+import com.cloudopshub.audit.entity.AuditEvent;
+import com.cloudopshub.audit.service.AuditLogWriter;
 import com.cloudopshub.identity.service.PlatformUserService;
 import com.cloudopshub.identity.security.ApiSecurityConfiguration;
 import com.cloudopshub.identity.security.PasswordHashConfiguration;
@@ -67,6 +69,8 @@ class TenantControllerTest {
 	private UserDetailsService userDetailsService;
 	@MockitoBean
 	private PlatformUserService platformUserService;
+	@MockitoBean
+	private AuditLogWriter auditLogWriter;
 
 	@Autowired
 	TenantControllerTest(MockMvc mockMvc) {
@@ -95,6 +99,7 @@ class TenantControllerTest {
 		assertThat(member.getValue().getTenantId()).isEqualTo(TENANT_ID);
 		assertThat(member.getValue().getUserId()).isEqualTo(CREATOR_ID);
 		assertThat(member.getValue().getRole()).isEqualTo(TenantRole.ADMIN);
+		verify(auditLogWriter).append(AuditEvent.tenantCreated(TENANT_ID, CREATOR_ID));
 	}
 
 	@Test

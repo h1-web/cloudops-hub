@@ -65,6 +65,10 @@ class AuditLogQueryIntegrationTest {
 			long tenantA = tenants.createTenant("audit-a-" + UUID.randomUUID(), "审计甲", adminA.id()).getId();
 			long tenantB = tenants.createTenant("audit-b-" + UUID.randomUUID(), "审计乙", adminB.id()).getId();
 			long emptyTenant = tenants.createTenant("audit-empty-" + UUID.randomUUID(), "审计空列表", adminA.id()).getId();
+			// 本测试聚焦账号与同步事件的分页序列；创建企业审计由 TenantCreationIntegrationTest 覆盖。
+			// 清除空列表企业的创建事件以保留“无事件企业返回空页”场景。
+			long tenantCreatedA = auditId(tenantA, "TENANT_CREATED", tenantA);
+			assertThat(jdbc.update("DELETE FROM audit_log WHERE tenant_id = ? AND action = 'TENANT_CREATED'", emptyTenant)).isOne();
 
 			long accountA = accounts.registerMockAccount(tenantA, adminA.id(), "audit-a", "审计甲账号").getId();
 			long oldestA = auditId(tenantA, "CLOUD_ACCOUNT_REGISTERED", accountA);
@@ -78,7 +82,8 @@ class AuditLogQueryIntegrationTest {
 			long cursorB = auditId(tenantB, "CLOUD_ACCOUNT_REGISTERED", accountB);
 			audit.append(AuditEvent.syncExecutionInterrupted(tenantA, JOB_ID, REQUESTER_ID, 2));
 			long newestA = auditId(tenantA, "SYNC_EXECUTION_INTERRUPTED", JOB_ID);
-			return new Fixture(tenantA, tenantB, emptyTenant, adminA, adminB, accountA, oldestA, retryA, cursorB, newestA);
+			return new Fixture(tenantA, tenantB, emptyTenant, adminA, adminB, accountA, oldestA, retryA, cursorB, newestA,
+					tenantCreatedA);
 		});
 	}
 
@@ -109,11 +114,18 @@ class AuditLogQueryIntegrationTest {
 				.andExpect(jsonPath("$.items[0].requestedByUserId").value(Long.toString(REQUESTER_ID)))
 				.andExpect(jsonPath("$.items[0].actorUserId").value(Long.toString(fixture.adminA().id())))
 				.andExpect(jsonPath("$.items[0].executionNumber").value(1));
-		assertOnly(page(adminA, fixture.tenantA(), fixture.retryA()), fixture.oldestA(), null)
+		assertOnly(page(adminA, fixture.tenantA(), fixture.retryA()), fixture.oldestA(), fixture.oldestA())
 				.andExpect(jsonPath("$.items[0].action").value("CLOUD_ACCOUNT_REGISTERED"))
 				.andExpect(jsonPath("$.items[0].targetId").value(Long.toString(fixture.accountA())))
 				.andExpect(jsonPath("$.items[0].executionNumber").value(nullValue()));
-		page(adminA, fixture.tenantA(), fixture.oldestA())
+		assertOnly(page(adminA, fixture.tenantA(), fixture.oldestA()), fixture.tenantCreatedA(), null)
+				.andExpect(jsonPath("$.items[0].action").value("TENANT_CREATED"))
+				.andExpect(jsonPath("$.items[0].targetType").value("TENANT"))
+				.andExpect(jsonPath("$.items[0].targetId").value(Long.toString(fixture.tenantA())))
+				.andExpect(jsonPath("$.items[0].actorUserId").value(Long.toString(fixture.adminA().id())))
+				.andExpect(jsonPath("$.items[0].requestedByUserId").value(nullValue()))
+				.andExpect(jsonPath("$.items[0].executionNumber").value(nullValue()));
+		page(adminA, fixture.tenantA(), fixture.tenantCreatedA())
 				.andExpect(content().json("{\"items\":[],\"nextCursor\":null}", JsonCompareMode.STRICT));
 		page(adminA, fixture.emptyTenant(), null)
 				.andExpect(content().json("{\"items\":[],\"nextCursor\":null}", JsonCompareMode.STRICT));
@@ -167,6 +179,6 @@ class AuditLogQueryIntegrationTest {
 	}
 
 	private record Fixture(long tenantA, long tenantB, long emptyTenant, Admin adminA, Admin adminB,
-			long accountA, long oldestA, long retryA, long cursorB, long newestA) {
+			long accountA, long oldestA, long retryA, long cursorB, long newestA, long tenantCreatedA) {
 	}
 }

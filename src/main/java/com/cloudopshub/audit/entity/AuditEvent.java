@@ -33,6 +33,14 @@ public record AuditEvent(long tenantId, Action action, Long actorUserId, long ta
 		return new AuditEvent(tenantId, Action.CLOUD_ACCOUNT_REGISTERED, callerId, accountId, null, 0, null);
 	}
 
+	public static AuditEvent tenantCreated(long tenantId, long creatorId) {
+		return new AuditEvent(tenantId, Action.TENANT_CREATED, creatorId, tenantId, null, 0, null);
+	}
+
+	public static AuditEvent tenantMemberAdded(long tenantId, long callerId, long memberId) {
+		return new AuditEvent(tenantId, Action.TENANT_MEMBER_ADDED, callerId, memberId, null, 0, null);
+	}
+
 	public static AuditEvent syncJobCreated(long tenantId, long jobId, long requesterId) {
 		return new AuditEvent(tenantId, Action.SYNC_JOB_CREATED, requesterId, jobId, requesterId, 0, null);
 	}
@@ -61,7 +69,9 @@ public record AuditEvent(long tenantId, Action action, Long actorUserId, long ta
 		SYNC_JOB_RETRIED(ActorType.USER, TargetType.SYNC_JOB, Outcome.SUCCEEDED, true),
 		SYNC_EXECUTION_SUCCEEDED(ActorType.SYSTEM, TargetType.SYNC_JOB, Outcome.SUCCEEDED, true),
 		SYNC_EXECUTION_FAILED(ActorType.SYSTEM, TargetType.SYNC_JOB, Outcome.FAILED, true),
-		SYNC_EXECUTION_INTERRUPTED(ActorType.SYSTEM, TargetType.SYNC_JOB, Outcome.FAILED, true);
+		SYNC_EXECUTION_INTERRUPTED(ActorType.SYSTEM, TargetType.SYNC_JOB, Outcome.FAILED, true),
+		TENANT_CREATED(ActorType.USER, TargetType.TENANT, Outcome.SUCCEEDED, false),
+		TENANT_MEMBER_ADDED(ActorType.USER, TargetType.TENANT_MEMBER, Outcome.SUCCEEDED, false);
 
 		private final ActorType actorType;
 		private final TargetType targetType;
@@ -89,7 +99,7 @@ public record AuditEvent(long tenantId, Action action, Long actorUserId, long ta
 	}
 
 	public enum ActorType { USER, SYSTEM }
-	public enum TargetType { CLOUD_ACCOUNT, SYNC_JOB }
+	public enum TargetType { CLOUD_ACCOUNT, SYNC_JOB, TENANT, TENANT_MEMBER }
 	public enum Outcome { SUCCEEDED, FAILED }
 
 	public enum FailureReason {

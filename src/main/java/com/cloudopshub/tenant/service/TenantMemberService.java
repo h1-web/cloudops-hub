@@ -4,6 +4,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
+import com.cloudopshub.audit.entity.AuditEvent;
+import com.cloudopshub.audit.service.AuditLogWriter;
 import com.cloudopshub.identity.service.PlatformUserService;
 import com.cloudopshub.tenant.entity.Tenant;
 import com.cloudopshub.tenant.entity.TenantMember;
@@ -18,10 +20,13 @@ public class TenantMemberService {
 
 	private final TenantMemberMapper tenantMemberMapper;
 	private final PlatformUserService platformUserService;
+	private final AuditLogWriter audit;
 
-	public TenantMemberService(TenantMemberMapper tenantMemberMapper, PlatformUserService platformUserService) {
+	public TenantMemberService(TenantMemberMapper tenantMemberMapper, PlatformUserService platformUserService,
+			AuditLogWriter audit) {
 		this.tenantMemberMapper = tenantMemberMapper;
 		this.platformUserService = platformUserService;
+		this.audit = audit;
 	}
 
 	public List<Tenant> findTenantsForUser(long callerUserId) {
@@ -49,6 +54,7 @@ public class TenantMemberService {
 		requireTenantAdmin(tenantId, callerUserId);
 		var target = platformUserService.findByUsername(username).orElseThrow(TargetPlatformUserNotFoundException::new);
 		TenantMember member = addMember(tenantId, target.userId(), TenantRole.MEMBER);
+		audit.append(AuditEvent.tenantMemberAdded(tenantId, callerUserId, member.getId()));
 		return new AddedMember(target.username(), member.getRole());
 	}
 

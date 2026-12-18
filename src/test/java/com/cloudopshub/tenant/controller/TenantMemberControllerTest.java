@@ -2,6 +2,8 @@ package com.cloudopshub.tenant.controller;
 
 import java.util.List;
 
+import com.cloudopshub.audit.entity.AuditEvent;
+import com.cloudopshub.audit.service.AuditLogWriter;
 import com.cloudopshub.identity.entity.PlatformUser;
 import com.cloudopshub.identity.mapper.PlatformUserMapper;
 import com.cloudopshub.identity.security.ApiSecurityConfiguration;
@@ -67,6 +69,8 @@ class TenantMemberControllerTest {
 
 	@MockitoBean
 	private UserDetailsService userDetailsService;
+	@MockitoBean
+	private AuditLogWriter auditLogWriter;
 
 	@Autowired
 	TenantMemberControllerTest(MockMvc mockMvc) {
@@ -186,6 +190,10 @@ class TenantMemberControllerTest {
 		long tenantId = 9007199254740993L;
 		stubCallerRole(tenantId, TenantRole.ADMIN);
 		stubPlatformUser(2002L, "xiaomei");
+		when(tenantMemberMapper.insert(any(TenantMember.class))).thenAnswer(invocation -> {
+			invocation.<TenantMember>getArgument(0).setId(3003L);
+			return 1;
+		});
 		mockMvc.perform(addMemberRequest(tenantId, """
 				{"username":"\u00a0 XIAOMEI \u3000","userId":3003,"role":"ADMIN"}
 				""").with(user(XIAOLIN)).with(csrf().asHeader()).header("X-User-Id", 4004L))
@@ -203,6 +211,7 @@ class TenantMemberControllerTest {
 		assertThat(member.getValue().getTenantId()).isEqualTo(tenantId);
 		assertThat(member.getValue().getUserId()).isEqualTo(2002L);
 		assertThat(member.getValue().getRole()).isEqualTo(TenantRole.MEMBER);
+		verify(auditLogWriter).append(AuditEvent.tenantMemberAdded(tenantId, XIAOLIN_ID, 3003L));
 	}
 
 	@Test

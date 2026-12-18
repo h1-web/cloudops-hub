@@ -12,11 +12,19 @@ const AUDIT_REQUEST_TIMEOUT_MS = 10_000
 
 const actionLabels = new Map([
   ['CLOUD_ACCOUNT_REGISTERED', '云账号登记'],
+  ['TENANT_CREATED', '创建企业'],
+  ['TENANT_MEMBER_ADDED', '添加企业成员'],
   ['SYNC_JOB_CREATED', '创建同步任务'],
   ['SYNC_JOB_RETRIED', '手动重试任务'],
   ['SYNC_EXECUTION_SUCCEEDED', '同步执行成功'],
   ['SYNC_EXECUTION_FAILED', '同步执行失败'],
   ['SYNC_EXECUTION_INTERRUPTED', '同步执行中断'],
+])
+const targetLabels = new Map([
+  ['CLOUD_ACCOUNT', '云账号'],
+  ['SYNC_JOB', '同步任务'],
+  ['TENANT', '企业'],
+  ['TENANT_MEMBER', '成员关系'],
 ])
 const reasonLabels = new Map([
   ['REQUESTER_NOT_ADMIN', '发起人已无管理员权限'],
@@ -145,7 +153,7 @@ function AuditLogTable({ items }: { items: AuditLogItem[] }) {
                   && <div>原任务发起人 #{item.requestedByUserId}</div>}
               </td>
               <td>{actionLabels.get(item.action) ?? '未知操作'}</td>
-              <td>{item.targetType === 'CLOUD_ACCOUNT' ? '云账号' : '同步任务'} #{item.targetId}</td>
+              <td>{targetLabels.get(item.targetType) ?? '对象'} #{item.targetId}</td>
               <td>{item.executionNumber ?? '—'}</td>
               <td>
                 {item.outcome === 'SUCCEEDED' ? '成功' : '失败'}

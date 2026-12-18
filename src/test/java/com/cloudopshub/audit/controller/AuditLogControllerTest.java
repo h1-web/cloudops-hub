@@ -8,6 +8,7 @@ import com.cloudopshub.audit.entity.AuditEvent.ActorType;
 import com.cloudopshub.audit.entity.AuditEvent.FailureReason;
 import com.cloudopshub.audit.entity.AuditEvent.Outcome;
 import com.cloudopshub.audit.entity.AuditEvent.TargetType;
+import com.cloudopshub.audit.service.AuditLogWriter;
 import com.cloudopshub.audit.mapper.AuditLogMapper;
 import com.cloudopshub.audit.mapper.AuditLogMapper.AuditLogRow;
 import com.cloudopshub.audit.service.AuditLogQueryService;
@@ -59,6 +60,7 @@ class AuditLogControllerTest {
 	@MockitoBean private TenantMemberMapper members;
 	@MockitoBean private PlatformUserService users;
 	@MockitoBean private UserDetailsService userDetails;
+	@MockitoBean private AuditLogWriter auditLogWriter;
 
 	@Autowired
 	AuditLogControllerTest(MockMvc mvc) {

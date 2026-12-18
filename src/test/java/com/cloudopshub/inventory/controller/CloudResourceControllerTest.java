@@ -4,6 +4,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
+import com.cloudopshub.audit.service.AuditLogWriter;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.AccountReference;
 import com.cloudopshub.cloudaccount.service.CloudAccountService;
 import com.cloudopshub.identity.security.ApiSecurityConfiguration;
@@ -65,6 +66,8 @@ class CloudResourceControllerTest {
 	private PlatformUserService users;
 	@MockitoBean
 	private UserDetailsService userDetails;
+	@MockitoBean
+	private AuditLogWriter auditLogWriter;
 
 	@Autowired
 	CloudResourceControllerTest(MockMvc mvc) {

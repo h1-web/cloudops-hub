@@ -85,4 +85,18 @@ Day 25 交付后由项目负责人确认的含金量优化首个切片。目标�
 
 **未纳入本切片**（留待后续切片，各自 1–2 会话闭环）：V10 审计扩展与成员角色变更并发不变量、调度公平性与 `SKIP LOCKED`、审计过滤索引与基准、真实 HTTP 适配器、凭据加密、可观测性、Spring Session 多实例、Playwright/k6。
 
+## S2 · V10 审计扩展：创建企业与添加成员（2026-12-18）
+
+Day 19 的首版审计只覆盖六类事件，`docs/PROJECT_CONTEXT.md` 与 Day 19 记录都明确留下“创建企业和添加成员审计留作后续扩展”。S2 补齐这两类事件；角色修改与“最后一名管理员”并发不变量拆到下一个切片，不在此范围内。
+
+| 决策 | 背景与采用方案 | 取舍及验证依据 |
+| --- | --- | --- |
+| V10 扩展 `audit_log` 的约束，不建新表 | 新增 `V10__extend_audit_log_for_tenant_events.sql`：先 `DROP CHECK ck_audit_log_target`、`ck_audit_log_action`、`ck_audit_log_outcome`，再以相同名字重建并扩展允许集合——`TENANT_CREATED`（`target_type='TENANT'`、用户操作、`execution_number=0`）与 `TENANT_MEMBER_ADDED`（`target_type='TENANT_MEMBER'`、用户操作、`execution_number=0`）；`requested_by_user_id` 仅 `SYNC_JOB` 必填，其余目标类型必须为空；成功类动作包含新动作且 `reason_code` 为空。 | 沿用 V9 思路：状态机不变量下沉到数据库 CHECK；重建同名约束使 `MODIFY` 风格集中在一处。只新增迁移、不改已执行的 V1–V9。MySQL 8 支持 `DROP CHECK` / `ADD CONSTRAINT ... CHECK`；存量行（六类旧事件）仍满足新约束。验证：集成测试在空库上执行 V1–V10，另在本地 MySQL 8（如可用）核对迁移。 |
+| 审计写入点与事务 | `TenantService.createTenant` 在插入 `tenant` 与首位 `ADMIN` 后、同一事务内 `audit.append(AuditEvent.tenantCreated(tenantId, creatorId))`；`TenantMemberService.addExistingUser` 在插入 `MEMBER` 后、同一 `@Transactional` 内 `audit.append(AuditEvent.tenantMemberAdded(tenantId, callerId, memberId))`。审计写入失败（`AuditWriteException`）回滚企业/成员写入，与 Day 19 的 `Propagation.MANDATORY` 契约一致。 | 复用 `AuditLogWriter` 的 `MANDATORY` 传播，不需要新的事务边界；`addMember` 低层方法保持无审计，供创建企业首位管理员等路径直接调用，避免重复事件与循环依赖。`TenantService` 目前构造器只注入 `TenantMapper`、`TenantMemberService`；新增 `AuditLogWriter` 参数会牵动 `TenantControllerTest` 的 `@Import` 与单测 mock。验证：真 MySQL 集成测试断言两事件与业务行同事务；审计故障注入回滚测试加入 S2 用例。 |
+| 事件模型与不变量 | `AuditEvent.Action` 新增 `TENANT_CREATED(USER, TENANT, SUCCEEDED, false)`、`TENANT_MEMBER_ADDED(USER, TENANT_MEMBER, SUCCEEDED, false)`；`TargetType` 新增 `TENANT`、`TENANT_MEMBER`。构造器校验沿用现有逻辑：`TENANT_CREATED` 的 `actorUserId` 必须等于 `requestedByUserId`（创建即操作者）；`TENANT_MEMBER_ADDED` 的 actor 是操作管理员，`targetId` 是成员记录 ID；两者 `executionNumber=0`、`reason=null`。新工厂：`AuditEvent.tenantCreated(tenantId, creatorId)`、`AuditEvent.tenantMemberAdded(tenantId, callerId, memberId)`。 | 与 `SYNC_JOB_CREATED` 的“创建者即发起人”规则一致。`TENANT_MEMBER_ADDED` 记录的是成员记录 ID 而非目标用户 ID——因为对象是“成员关系”行、且 `tenant_member.id` 就是该行的主键；操作者 + 原发起人字段对成员事件无意义，DB CHECK 要求 `requested_by_user_id IS NULL`。 |
+| 查询、DTO 与前端 | 查询路径（Mapper/`AuditLogQueryService`/`AuditLogItemResponse`）按枚举自然兼容，无需新 SQL；`frontend/src/auth.ts` 的 `isAuditLogItem` 当前只接受 `CLOUD_ACCOUNT`/`SYNC_JOB` 两种 `targetType`，需扩展为 `TENANT`/`TENANT_MEMBER`；`AuditLogsPanel` 的 `actionLabels` 增加“创建企业/添加成员”，`targetType` 标签增加“企业/成员”。 | 前端严格响应校验是项目既有做法；不加则新审计事件在浏览器里被当作“Unknown”或整页校验失败。`cloudops-review`/文档的审计清单同步更新为八类事件。 |
+| 测试与证据 | 先写失败测试：`AuditLogWriterTest`/`AuditEvent` 新工厂不变量、`AuditLogControllerTest` 新 `TargetType` 响应映射；真 MySQL 集成测试扩展 `TenantCreationIntegrationTest` 断言 `TENANT_CREATED`，`TenantMemberIntegrationTest`/`TenantMemberControllerIntegrationTest` 断言 `TENANT_MEMBER_ADDED`，并补“审计写入失败回滚企业/成员写入”的故障注入。 | 与 Day 19/S1 的“先红后绿 + 真库验证”一致；`AuditLogWriter.append` 用 MANDATORY，因此故障注入可通过 MyBatis 拦截器在审计 INSERT 处抛错实现（沿用 `TenantMemberIntegrationTest.InsertBarrier` 模式）。 |
+
+**未纳入本切片**：角色修改/移除成员接口与“最后一个管理员”并发不变量、审计时间范围过滤与索引基准、调度公平性、真实 HTTP 适配器、凭据加密、可观测性、Spring Session 多实例、Playwright/k6。
+
 变更已采纳的技术路线时，记录日期、背景、考虑过的选项、取舍、落地状态和相关提交。保留原决策与新决策的关系，便于追溯已有实现。

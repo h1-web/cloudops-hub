@@ -197,10 +197,23 @@ class TenantMemberIntegrationTest {
 					assertThat(admin.getId()).isEqualTo(setup.adminMembershipId());
 					assertThat(admin.getRole()).isEqualTo(TenantRole.ADMIN);
 				});
+				long memberId = jdbcTemplate.queryForObject(
+						"SELECT id FROM tenant_member WHERE tenant_id = ? AND user_id = ?",
+						Long.class, setup.tenantId(), setup.targetId());
+				assertThat(jdbcTemplate.queryForMap("""
+						SELECT target_type, actor_type, actor_user_id, target_id, requested_by_user_id,
+						       outcome, reason_code, execution_number
+						FROM audit_log WHERE tenant_id = ? AND action = 'TENANT_MEMBER_ADDED'
+						""", setup.tenantId()))
+						.containsEntry("target_type", "TENANT_MEMBER").containsEntry("actor_type", "USER")
+						.containsEntry("actor_user_id", setup.adminId()).containsEntry("target_id", memberId)
+						.containsEntry("requested_by_user_id", null).containsEntry("outcome", "SUCCEEDED")
+						.containsEntry("reason_code", null).containsEntry("execution_number", 0);
 			});
 		} finally {
 			memberInsertInterceptor.gate = null;
 			independentTransaction.executeWithoutResult(status -> {
+				jdbcTemplate.update("DELETE FROM audit_log WHERE tenant_id = ?", setup.tenantId());
 				jdbcTemplate.update("DELETE FROM tenant_member WHERE tenant_id = ? AND user_id IN (?, ?)",
 						setup.tenantId(), setup.adminId(), setup.targetId());
 				platformUserMapper.deleteById(setup.targetId());

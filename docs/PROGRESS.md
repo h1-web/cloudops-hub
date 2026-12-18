@@ -588,3 +588,29 @@ Day 25 交付后首个含金量优化切片，目标见 [S1 决策](DECISIONS.md
 - 前端构建与浏览器冒烟未在本轮重跑（本机无 Node/pnpm）。
 - 工作区原有未提交内容（`AGENTS.md` 重写、`.agents/`、一个异常命名的未跟踪文件）未纳入本轮提交。
 - 下一步：推送后观察 CI 绿态；随后进入 S2（V10 审计扩展与成员角色变更并发不变量），每项仍按「ADR → 失败测试 → 实现 → PROGRESS」闭环。
+
+## S2 · V10 审计扩展：创建企业与添加成员（2026-12-18）
+
+S1 之后的第二个切片，目标见 [S2 决策](DECISIONS.md#s2--v10-审计扩展创建企业与添加成员2026-12-18)。补齐 Day 19 明确留待后续的创建企业、添加成员审计；角色修改与“最后一名管理员”并发不变量留到 S3。
+
+### 实际改动
+
+- 新增 `V10__extend_audit_log_for_tenant_events.sql`：重建 `ck_audit_log_target`、`ck_audit_log_action`、`ck_audit_log_outcome`，允许 `target_type` 为 `TENANT`/`TENANT_MEMBER`，新增 `TENANT_CREATED`、`TENANT_MEMBER_ADDED` 两个成功动作（`USER` 操作、`execution_number=0`、`requested_by_user_id` 为空、`reason_code` 为空）。
+- `AuditEvent`：新增 `Action.TENANT_CREATED`、`Action.TENANT_MEMBER_ADDED`、`TargetType.TENANT`、`TargetType.TENANT_MEMBER` 与工厂 `tenantCreated(tenantId, creatorId)`、`tenantMemberAdded(tenantId, callerId, memberId)`；构造器的既有不变量校验覆盖新动作。
+- `TenantService.createTenant` 注入 `AuditLogWriter`，在插入企业与首位 `ADMIN` 后同事务 `audit.append(AuditEvent.tenantCreated(...))`；`TenantMemberService.addExistingUser` 注入 `AuditLogWriter`，在插入成员后同事务 `audit.append(AuditEvent.tenantMemberAdded(...))`。低层 `addMember` 不写审计，供 `createTenant` 与已有测试路径复用。
+- 前端 `frontend/src/auth.ts` 的 `isAuditLogItem` 接受 `TENANT`/`TENANT_MEMBER` 的 `targetType`；`AuditLogsPanel` 增加“创建企业”“添加企业成员”动作标签与“企业”“成员关系”对象标签。
+- 测试：`AuditLogWriterTest` 增加新工厂字段与非法形状用例；`TenantControllerTest`/`TenantMemberControllerTest` 断言审计追加；`TenantCreationIntegrationTest` 断言 `TENANT_CREATED` 行、清理顺序与“审计写失败回滚企业创建”；`TenantMemberIntegrationTest` 断并发添加只产生一条 `TENANT_MEMBER_ADDED`；`AuditLogQueryIntegrationTest` 把 `TENANT_CREATED` 纳入分页序列显式断言（并保留空列表企业场景）。`AuditLogControllerTest`/`CloudResourceControllerTest` 补 `AuditLogWriter` mock。
+- `docs/PROJECT_CONTEXT.md` 审计章节更新为八类事件与新的 `target_type` 集合；`docs/DECISIONS.md` 追加 S2 ADR。
+
+### 实际检查
+
+- 先红：新增 `TenantMemberControllerTest`/`TenantControllerTest` 审计断言与 `AuditLogWriterTest` 新工厂调用在实现前分别因缺少 `tenantCreated`/`tenantMemberAdded`/新枚举而失败（编译或断言失败），实现后通过。
+- 无数据库全量回归（本机 JDK 17、Maven Wrapper 3.10.2）：
+  `.\mvnw.cmd --offline --batch-mode --no-transfer-progress '-Dcloudops.mysql.integration=false' '-Dcloudops.demo.init=false' test`
+  结果：**255 项，203 通过，52 跳过，0 失败，0 错误**（25 个测试类）。跳过项为按开关跳过的 MySQL 集成与演示账号初始化。
+- 未覆盖项：本机无 `CLOUDOPS_MYSQL_IT_*` 环境变量与 Docker，V10 迁移与真 MySQL 集成测试（`TenantCreationIntegrationTest`、`TenantMemberIntegrationTest`、`AuditLogQueryIntegrationTest`）未在本机执行；前端无 Node/pnpm，未跑 `pnpm run build` 与浏览器冒烟。以上留待 CI（ubuntu + Testcontainers）或具备本地 MySQL 会话时复验。
+
+### 下一步
+
+- 推送后在 GitHub Actions 验证 V1–V10、Testcontainers 与新增集成测试；观察 `AuditLogQueryIntegrationTest` 新断言。
+- 下一片 S3：成员角色修改/移除 + “最后一名管理员”并发不变量（条件更新裁决），沿用同一闭环。
