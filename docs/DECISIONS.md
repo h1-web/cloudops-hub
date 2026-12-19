@@ -193,4 +193,16 @@ S3 之后的切片：让管理员按动作、结果、对象类型与时间范�
 
 **未纳入本切片**：Playwright 截图对比/视觉回归、跨浏览器矩阵（仅 Chromium）、k6 基准、把 `tools/acceptance` CDP 脚本删掉、`frontend` 自身单测框架（Vitest）。
 
+## S10 · k6 负载基准（2026-12-18）
+
+S9 给了功能正确性的端到端证据，还没有性能基线。S10 增加一个可重复的 k6 读路径基准：登录一次后循环调用成员角色、资源、同步任务、审计四类接口，输出阈值与 JSON 摘要；不进入每次提交的主 CI，而是 `workflow_dispatch` 手动作业。
+
+| 决策 | 背景与采用方案 | 取舍及验证依据 |
+| --- | --- | --- |
+| 场景与指标 | `bench/k6.js`：每个 VU 首次迭代执行 CSRF → 登录 → `/auth/me`（一次，避免 Argon2id 登录成为主导成本），之后循环请求 `members/me`、`resources?limit=20`、`sync-jobs?limit=20`、`audit-logs?limit=20`，`THINK_SECONDS` 默认 0.5；自定义 Trend `cloudops_auth_duration`、`cloudops_resources_duration`、`cloudops_sync_jobs_duration`、`cloudops_audit_duration`，阈值 p95：登录 2000ms、读接口 500ms，`http_req_failed < 1%`、`checks > 99%`。`VUS`、`DURATION`、`BASE_URL`、`USERNAME`、`PASSWORD`、`TENANT_ID`、`THINK_SECONDS` 由环境变量传入。 | 基准测的是“已登录用户的读路径”，不包含写路径与并发同步（写路径已有并发集成测试覆盖）。登录一次而非每次迭代：Argon2id 是刻意慢的，测它会把数据库/接口延迟完全淹没。阈值是 CI 的**参考值**（ubuntu 2-core runner 上会慢于本机），首次运行后按实测调整，不写死为“验收通过”。 |
+| 运行方式 | 新增 `.github/workflows/bench.yml`（仅 `workflow_dispatch`，输入 `vus`/`duration`）：复用 e2e job 的编排（host 网络 MySQL 8.0.42 → `cloudops_bench_<hex>` 库与最小权限账号 → 构建 JAR/dist → `SeedSmokeFixtures seed`/`serve` → 同源网关）→ `docker run --rm --network host -v $PWD/bench:/bench -w /bench ... grafana/k6 run k6.js` → 上传 `bench/k6-summary.json`。`handleSummary` 写出 JSON 摘要（含阈值结果）到 `k6-summary.json`。 | 不进主 CI：负载基准耗时且与随机 runner 性能相关，不适合作为每次 push 的门禁。用 `docker run grafana/k6` 避免在 runner 上装二进制；镜像 tag 用 `grafana/k6` 最新稳定（手动作业，首次运行时可固定）。fixture 的 `alpha` 租户与用户 A（ADMIN）从 `fixture.json` 读取后经 `GITHUB_ENV` 传入 k6。 |
+| 本机验证边界 | 本机无 Node/k6/Docker，**k6 脚本与 bench workflow 未在本机执行**；只做了静态检查（k6 API 用法、与真实路由的对照）。首次手动触发后在 Actions 里看 `k6-summary.json`，按输出调整阈值或修复。 | 与 S5–S9 一致，如实记录在 PROGRESS；不声称有性能数据。 |
+
+**未纳入本切片**：写路径（登记账号/创建任务/重试）的负载与并发基准、数据库慢查询/索引基准（S4 已记录 EXPLAIN 留待有 MySQL 环境时补）、Prometheus/Grafana 面板、k6 的分布式执行。
+
 变更已采纳的技术路线时，记录日期、背景、考虑过的选项、取舍、落地状态和相关提交。保留原决策与新决策的关系，便于追溯已有实现。

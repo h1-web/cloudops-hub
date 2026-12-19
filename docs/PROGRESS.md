@@ -804,3 +804,26 @@ S8 之后的切片，目标见 [S9 决策](DECISIONS.md#s9--playwright-端到端
 
 - 推送后在 GitHub Actions 观察 `backend`/`frontend`/`e2e` 三个 job，按失败输出修复（同一切片闭环）。
 - 下一片候选：S10 k6 基准（需要 Node/k6 环境，同样靠 CI 运行）。
+
+## S10 · k6 负载基准（2026-12-18）
+
+S9 之后的最后一片，目标见 [S10 决策](DECISIONS.md#s10--k6-负载基准2026-12-18)。给已登录管理员的读路径一个可重复的负载基线：k6 脚本 + 手动触发的 bench workflow + JSON 摘要。按新节奏实现+测试一起跑；本机无 Node/k6/Docker，脚本与 workflow 未在本机执行。
+
+### 实际改动
+
+- 新增 `bench/k6.js`：每 VU 首次迭代做 CSRF → 登录（之后循环不再登录，避免 Argon2id 主导），循环请求 `members/me`、`resources?limit=20`、`sync-jobs?limit=20`、`audit-logs?limit=20`，`THINK_SECONDS` 默认 0.5；自定义 Trend `cloudops_auth_duration`/`cloudops_role_duration`/`cloudops_resources_duration`/`cloudops_sync_jobs_duration`/`cloudops_audit_duration` 与 `cloudops_checks`；阈值 `http_req_failed<1%`、`checks>99%`、登录 p95<2000ms、读接口 p95<500ms（参考值）；`handleSummary` 写 `k6-summary.json`+stdout 摘要。
+- 新增 `.github/workflows/bench.yml`（仅 `workflow_dispatch`，输入 `vus`/`duration`）：构建 JAR + `pnpm build` → host 网络 `mysql:8.0.42` → `cloudops_bench_<12hex>` 库与最小权限账号（bench_run/bench_flyway）→ 查 `@@server_uuid`/`@@datadir` → `SeedSmokeFixtures seed`/`serve`（18080）→ 从 `bench/fixture.json` 读 `alpha` 租户与用户 A → `docker run --network host grafana/k6 run k6.js` → 上传 `bench/k6-summary.json`；`if: always()` 清理容器。
+- `tools/acceptance/SeedSmokeFixtures.java`：`TARGET` 正则与 `serve` 前缀校验新增 `cloudops_bench_`（同 S9 对 `cloudops_e2e_` 的处理）。
+- 新增 `bench/README.md`（场景、环境变量、本地运行、未覆盖项）；`.gitignore` 增 `bench/` 运行产物；`docs/PROJECT_CONTEXT.md` 增 S10 行；`docs/DECISIONS.md` 追加 S10 ADR。
+
+### 实际检查
+
+- 无数据库全量回归（本机 JDK 17、Maven Wrapper 3.10.2）：
+  `.\mvnw.cmd --offline --batch-mode --no-transfer-progress '-Dcloudops.mysql.integration=false' '-Dcloudops.demo.init=false' test`
+  结果：**315 项，255 通过，60 跳过，0 失败，0 错误**（S10 未改 Java 测试）。
+- 未覆盖项：本机无 Node/k6/Docker，`bench/k6.js` 与 `bench.yml` **未在本机执行**，仅静态检查（k6 API 用法、路由/字段与后端契约对照、`fixture.json` 结构对照）；首次 `workflow_dispatch` 后按 `k6-summary.json` 与日志调整阈值或修复；写路径与并发同步负载、数据库慢查询基准未纳入。
+
+### 下一步
+
+- 推送后在 GitHub Actions 观察 `backend`/`frontend`/`e2e` 三个 job；需要时手动触发 `Benchmark` workflow 取第一份 k6 摘要并校准阈值。
+- S1–S10 切片完成；后续候选：写路径基准、Prometheus/Grafana 编排、`/actuator/**` 访问限制、把 `tools/acceptance` CDP 脚本精简或归档。

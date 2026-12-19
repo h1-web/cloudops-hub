@@ -1,0 +1,140 @@
+name: Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      vus:
+        description: Virtual users
+        default: '5'
+      duration:
+        description: Test duration (k6 syntax, e.g. 30s)
+        default: '30s'
+
+permissions:
+  contents: read
+
+jobs:
+  k6-read-path:
+    name: k6 read-path benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Build backend JAR
+        run: ./mvnw --batch-mode --no-transfer-progress -DskipTests package
+
+      - name: Build frontend dist
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Start MySQL 8.0.42 on the host network
+        run: |
+          docker run -d --name bench-mysql --network host \
+            -e MYSQL_ROOT_PASSWORD=root-bench-pw \
+            -e MYSQL_DATABASE=cloudops \
+            mysql:8.0.42
+          for i in $(seq 1 60); do
+            if docker exec bench-mysql mysqladmin ping -h127.0.0.1 -uroot -proot-bench-pw --silent; then break; fi
+            sleep 2
+          done
+
+      - name: Create the dedicated bench schema and least-privilege users
+        id: db
+        run: |
+          RUN_ID=$(python3 - <<'PY'
+          import secrets
+          print(secrets.token_hex(6))
+          PY
+          )
+          echo "run_id=${RUN_ID}" >> "$GITHUB_OUTPUT"
+          SCHEMA="cloudops_bench_${RUN_ID}"
+          echo "schema=${SCHEMA}" >> "$GITHUB_OUTPUT"
+          docker exec -i bench-mysql mysql -h127.0.0.1 -uroot -proot-bench-pw <<SQL
+          CREATE DATABASE \`${SCHEMA}\` CHARACTER SET utf8mb4;
+          CREATE USER 'bench_run'@'127.0.0.1' IDENTIFIED BY 'bench-run-pw';
+          CREATE USER 'bench_flyway'@'127.0.0.1' IDENTIFIED BY 'bench-flyway-pw';
+          GRANT SELECT, INSERT, UPDATE ON \`${SCHEMA}\`.* TO 'bench_run'@'127.0.0.1';
+          GRANT SELECT, INSERT, UPDATE, CREATE, ALTER, INDEX, REFERENCES ON \`${SCHEMA}\`.* TO 'bench_flyway'@'127.0.0.1';
+          SQL
+          SERVER_UUID=$(docker exec bench-mysql mysql -h127.0.0.1 -uroot -proot-bench-pw -N -e 'SELECT @@server_uuid')
+          DATADIR=$(docker exec bench-mysql mysql -h127.0.0.1 -uroot -proot-bench-pw -N -e 'SELECT @@datadir')
+          echo "server_uuid=${SERVER_UUID}" >> "$GITHUB_OUTPUT"
+          echo "datadir=${DATADIR}" >> "$GITHUB_OUTPUT"
+
+      - name: Compile and seed the bench fixtures
+        env:
+          CLOUDOPS_SMOKE_DB_URL: jdbc:mysql://127.0.0.1:3306/${{ steps.db.outputs.schema }}
+          CLOUDOPS_SMOKE_DB_USER: bench_run
+          CLOUDOPS_SMOKE_DB_PASSWORD: bench-run-pw
+          CLOUDOPS_SMOKE_FLYWAY_USER: bench_flyway
+          CLOUDOPS_SMOKE_FLYWAY_PASSWORD: bench-flyway-pw
+          CLOUDOPS_SMOKE_DB_SERVER_UUID: ${{ steps.db.outputs.server_uuid }}
+          CLOUDOPS_SMOKE_DB_DATADIR: ${{ steps.db.outputs.datadir }}
+          CLOUDOPS_SMOKE_RUN_ID: ${{ steps.db.outputs.run_id }}
+          CLOUDOPS_SMOKE_LOGIN_A: bench-login-a-0123456789
+          CLOUDOPS_SMOKE_LOGIN_B: bench-login-b-0123456789
+          CLOUDOPS_SMOKE_FIXTURE_FILE: ${{ github.workspace }}/bench/fixture.json
+        run: |
+          mkdir -p bench/boot bench/classes
+          unzip -q target/cloudops-hub-0.0.1-SNAPSHOT.jar -d bench/boot
+          CP="bench/boot/BOOT-INF/classes:bench/boot/BOOT-INF/lib/*"
+          javac --release 17 -encoding UTF-8 -cp "$CP" -d bench/classes tools/acceptance/SeedSmokeFixtures.java
+          java -Dfile.encoding=UTF-8 -cp "bench/classes:$CP" SeedSmokeFixtures seed
+
+      - name: Start the backend (same-origin API + scheduler)
+        env:
+          CLOUDOPS_SMOKE_DB_URL: jdbc:mysql://127.0.0.1:3306/${{ steps.db.outputs.schema }}
+          CLOUDOPS_SMOKE_DB_USER: bench_run
+          CLOUDOPS_SMOKE_DB_PASSWORD: bench-run-pw
+          CLOUDOPS_SMOKE_DB_SERVER_UUID: ${{ steps.db.outputs.server_uuid }}
+          CLOUDOPS_SMOKE_DB_DATADIR: ${{ steps.db.outputs.datadir }}
+          CLOUDOPS_SMOKE_RUN_ID: ${{ steps.db.outputs.run_id }}
+          CLOUDOPS_SMOKE_APP_PORT: '18080'
+          CLOUDOPS_SMOKE_READY_FILE: ${{ github.workspace }}/bench/server-ready.txt
+        run: |
+          CP="bench/classes:bench/boot/BOOT-INF/classes:bench/boot/BOOT-INF/lib/*"
+          nohup java -Dfile.encoding=UTF-8 -cp "$CP" SeedSmokeFixtures serve > bench/server.log 2>&1 &
+          for i in $(seq 1 60); do
+            if [ -f bench/server-ready.txt ]; then break; fi
+            sleep 2
+          done
+          test -f bench/server-ready.txt
+
+      - name: Run k6 read-path benchmark
+        run: |
+          BENCH_TENANT_ID=$(python3 -c "import json; print(json.load(open('bench/fixture.json'))['alpha'])")
+          BENCH_USERNAME=$(python3 -c "import json; print(json.load(open('bench/fixture.json'))['users']['A']['username'])")
+          docker run --rm --network host \
+            -v "$PWD/bench:/bench" -w /bench \
+            -e BASE_URL=http://127.0.0.1:18080 \
+            -e USERNAME="$BENCH_USERNAME" \
+            -e PASSWORD=bench-login-a-0123456789 \
+            -e TENANT_ID="$BENCH_TENANT_ID" \
+            -e VUS='${{ inputs.vus }}' -e DURATION='${{ inputs.duration }}' \
+            grafana/k6 run k6.js
+
+      - name: Upload k6 summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-summary
+          path: bench/k6-summary.json
+
+      - name: Stop MySQL
+        if: always()
+        run: docker rm -f bench-mysql || true
