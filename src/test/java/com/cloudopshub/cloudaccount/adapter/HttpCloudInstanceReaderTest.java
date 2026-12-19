@@ -9,10 +9,12 @@ import com.cloudopshub.cloudaccount.adapter.CloudInstanceReadException.Reason;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.AccountReference;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.Status;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.VmInstanceSnapshot;
+import com.cloudopshub.common.observability.SyncMetrics;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
@@ -29,13 +31,15 @@ class HttpCloudInstanceReaderTest {
 
 	private WireMockServer server;
 	private CloudInstanceReader reader;
+	private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+	private final SyncMetrics metrics = new SyncMetrics(registry);
 
 	@BeforeEach
 	void start() {
 		server = new WireMockServer(WireMockConfiguration.options().dynamicPort());
 		server.start();
 		reader = HttpCloudInstanceReader.forTesting("http://127.0.0.1:" + server.port(),
-				Clock.fixed(OBSERVED_AT, ZoneOffset.UTC), 2, 1000);
+				Clock.fixed(OBSERVED_AT, ZoneOffset.UTC), 2, 1000, metrics);
 	}
 
 	@AfterEach
@@ -155,7 +159,7 @@ class HttpCloudInstanceReaderTest {
 	@Test
 	void failsFastWhenTheProviderBaseUrlIsNotConfigured() {
 		CloudInstanceReader unconfigured = new HttpCloudInstanceReader("", Clock.fixed(OBSERVED_AT, ZoneOffset.UTC),
-				java.net.http.HttpClient.newHttpClient(), java.time.Duration.ofMillis(1000), 2, 50);
+				java.net.http.HttpClient.newHttpClient(), java.time.Duration.ofMillis(1000), 2, 50, metrics);
 
 		assertThatThrownBy(() -> unconfigured.readVmInstances(ACCOUNT))
 				.isInstanceOfSatisfying(CloudInstanceReadException.class,

@@ -11,6 +11,8 @@ import com.cloudopshub.cloudaccount.adapter.CloudInstanceReadException.Reason;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.AccountReference;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.Status;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.VmInstanceSnapshot;
+import com.cloudopshub.common.observability.SyncMetrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -21,7 +23,8 @@ class CloudInstanceReaderRouterTest {
 	private static final Clock CLOCK = Clock.fixed(OBSERVED_AT, ZoneOffset.UTC);
 	private final MockCloudInstanceReader mockReader = new MockCloudInstanceReader(CLOCK);
 	private final HttpCloudInstanceReader httpReader = new HttpCloudInstanceReader("http://unused", CLOCK,
-			HttpClient.newHttpClient(), Duration.ofMillis(1000), 1, 50) {
+			HttpClient.newHttpClient(), Duration.ofMillis(1000), 1, 50,
+			new SyncMetrics(new SimpleMeterRegistry())) {
 		@Override
 		public List<VmInstanceSnapshot> readVmInstances(AccountReference account) {
 			return List.of(new VmInstanceSnapshot("vm-http-001", "HTTP-网关", "http-cn-north", Status.RUNNING, OBSERVED_AT));

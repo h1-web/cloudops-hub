@@ -416,6 +416,15 @@ Day 19 在 `audit` 领域实现了六类业务审计，S2（[V10](../src/main/re
 
 审计 `401` 进入会话失效流程。`403` 清空审计数据并让工作台撤下旧管理员入口，然后重新查询服务端角色。确认 `MEMBER` 后继续显示合法的云账号、资源和同步任务读视图。确认失去成员资格后隐藏企业业务内容，保留企业选择器。一轮最多自动复核一次，同一轮再次被拒绝时提供人工重试，防止重复挂载和连续请求。
 
+## 可观测性
+
+S7 引入最小可观测性：Micrometer 业务指标 + 后台线程 `traceId` + Actuator 暴露。 [S7 决策](DECISIONS.md#s7--可观测性指标与调度线程的关联标识2026-12-18)
+
+- 指标（`common.observability.SyncMetrics`，低基数标签，不含租户/任务 ID）：`cloudops.sync.jobs.claimed`、`cloudops.sync.jobs.executed{outcome=SUCCEEDED|FAILED|DISCARDED}`、`cloudops.sync.execution.duration{outcome}`、`cloudops.sync.retries.queued`、`cloudops.sync.expired.recovered`、`cloudops.audit.query.duration`、`cloudops.cloud.http.read.duration{outcome=ok|failed}`。
+- `common.observability.TraceContext.openScope()` 为调度线程的每轮工作生成 16 位十六进制 `traceId` 写入 MDC，关闭时恢复/清理；`SyncJobScheduler` 在 `runPendingJobs`/`recoverExpiredJobs` 外层建立 scope。
+- Actuator 暴露 `health`、`info`、`prometheus`（`management.endpoints.web.exposure.include`）；`/actuator/**` 不在 `/api/**` 安全链内，部署时应由运维限制访问。Prometheus registry 依赖 `micrometer-registry-prometheus`（Boot BOM 管理版本）。
+- 尚未纳入：Prometheus/Grafana 编排与告警、OpenTelemetry 后端、按租户标签、驱动层更细的 retry/熔断事件计数。
+
 ## 目标架构
 
 在单个 Maven 模块内按业务领域组织 `com.cloudopshub`。以下职责涵盖现有实现和各领域后续演进的边界。

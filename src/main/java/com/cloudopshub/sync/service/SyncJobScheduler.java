@@ -1,5 +1,6 @@
 package com.cloudopshub.sync.service;
 
+import com.cloudopshub.common.observability.TraceContext;
 import com.cloudopshub.sync.mapper.SyncJobMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,18 +33,22 @@ class SyncJobScheduler {
 
 	@Scheduled(scheduler = "syncJobTaskScheduler", fixedDelayString = "${cloudops.sync.execution.poll-delay:5s}")
 	void runPendingJobs() {
-		for (var job : jobs.findPending(20)) {
-			try {
-				runner.run(job.tenantId(), job.id());
-			} catch (RuntimeException exception) {
-				log.warn("Sync job state could not be persisted tenantId={} jobId={} exceptionType={}",
-						job.tenantId(), job.id(), exception.getClass().getSimpleName());
+		try (var scope = TraceContext.openScope()) {
+			for (var job : jobs.findPending(20)) {
+				try {
+					runner.run(job.tenantId(), job.id());
+				} catch (RuntimeException exception) {
+					log.warn("Sync job state could not be persisted tenantId={} jobId={} exceptionType={} traceId={}",
+							job.tenantId(), job.id(), exception.getClass().getSimpleName(), scope.traceId());
+				}
 			}
 		}
 	}
 
 	@Scheduled(scheduler = "syncJobTaskScheduler", fixedDelayString = "${cloudops.sync.execution.poll-delay:5s}")
 	void recoverExpiredJobs() {
-		runner.recoverExpired();
+		try (var scope = TraceContext.openScope()) {
+			runner.recoverExpired();
+		}
 	}
 }

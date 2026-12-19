@@ -7,6 +7,7 @@ import java.util.Optional;
 
 import com.cloudopshub.audit.entity.AuditEvent;
 import com.cloudopshub.audit.service.AuditLogWriter;
+import com.cloudopshub.common.observability.SyncMetrics;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.AccountReference;
 import com.cloudopshub.cloudaccount.service.CloudAccountService;
 import com.cloudopshub.identity.security.ApiSecurityConfiguration;
@@ -76,6 +77,7 @@ class SyncJobControllerTest {
 
 	@MockitoBean private SyncJobMapper jobs;
 	@MockitoBean private AuditLogWriter audit;
+	@MockitoBean private SyncMetrics syncMetrics;
 	@MockitoBean private CloudAccountService accounts;
 	@MockitoBean private TenantMemberMapper members;
 	@MockitoBean private PlatformUserService users;

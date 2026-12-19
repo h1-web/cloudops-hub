@@ -729,3 +729,29 @@ S5 之后的切片，目标见 [S6 决策](DECISIONS.md#s6--凭据加密与密�
 
 - 推送后在 GitHub Actions 验证 V10–V13 迁移、Testcontainers、并发/过滤/凭据集成用例与前端构建。
 - 下一片候选：S7 可观测性（Micrometer/Tracing + Grafana）；S8 Spring Session 多实例；S9 Playwright 进 CI；S10 k6 基准。
+
+## S7 · 可观测性：指标与调度线程的关联标识（2026-12-18）
+
+S6 之后的切片，目标见 [S7 决策](DECISIONS.md#s7--可观测性指标与调度线程的关联标识2026-12-18)。交付 Micrometer 业务指标、调度线程 `traceId` MDC 传播、Actuator `prometheus` 端点；按新节奏实现+测试一起跑。
+
+### 实际改动
+
+- `pom.xml` 新增 `io.micrometer:micrometer-registry-prometheus`（版本由 Boot 4.0.10 BOM 管理，1.16.9）。
+- 新增 `common.observability.SyncMetrics`（注入 Boot 自动配置的 `MeterRegistry`）：`jobExecuted(outcome, duration)`、`jobClaimed()`、`retryQueued()`、`expiredRecovered()`、`auditQuery(duration)`、`cloudHttpRead(outcome, duration)`，低基数标签、不含 tenant/job ID。
+- 新增 `common.observability.TraceContext`（`openScope()` 返回 AutoCloseable，生成 16 位十六进制 `traceId` 写入 MDC，关闭时恢复/清理；`currentTraceId()`）。
+- 埋点：`SyncJobRunner`（claim 成功 `jobClaimed`，成功 `SUCCEEDED`、迟到回滚 `DISCARDED`、异常失败 `FAILED` 的 `jobExecuted` 与计时；`recoverExpired` 每条成功中断 `expiredRecovered`）；`SyncJobService.retry` 成功 `retryQueued`；`AuditLogQueryService.list` 计时 `auditQuery`；`HttpCloudInstanceReader.readVmInstances` 按 `ok/failed` 计时 `cloudHttpRead`。`SyncJobScheduler` 两个 `@Scheduled` 方法外层 `try (var scope = TraceContext.openScope())`，catch 日志附 `traceId`。
+- `application.properties`：`management.endpoints.web.exposure.include=health,info,prometheus`、`management.endpoint.prometheus.enabled=true`。
+- 测试：`SyncMetricsTest` 2 项、`TraceContextTest` 3 项（scope 设置/清理、嵌套恢复、重复 close 无害）；`SyncJobRunnerTest` 成功用例追加指标断言；`HttpCloudInstanceReaderTest`/`CloudInstanceReaderRouterTest`/`SyncJobRunnerTest` 适配 `SyncMetrics` 构造参数；`AuditLogControllerTest`/`SyncJobControllerTest` 补 `@MockitoBean SyncMetrics`。
+- `docs/PROJECT_CONTEXT.md` 新增“可观测性”小节；`docs/DECISIONS.md` 追加 S7 ADR。
+
+### 实际检查
+
+- 按新节奏未单独跑“先红”。无数据库全量回归：
+  `.\mvnw.cmd --offline --batch-mode --no-transfer-progress '-Dcloudops.mysql.integration=false' '-Dcloudops.demo.init=false' test`
+  结果：**314 项，255 通过，59 跳过，0 失败，0 错误**（含新增/改动的观测性单测；`SyncJobRunnerTest` 7 项、`SyncMetricsTest` 2 项、`TraceContextTest` 3 项通过）。
+- 未覆盖项：本机无 MySQL/Docker，集成用例仍跳过；本机无 Node/pnpm，前端未改未构建；Prometheus/Grafana 编排与告警、OpenTelemetry 后端、按租户指标标签未实现；`/actuator/**` 的访问限制仅文档说明，未在安全链中强制。
+
+### 下一步
+
+- 推送后在 GitHub Actions 验证 S1–S7 全量（含 V10–V13、Testcontainers、前端构建）。
+- 下一片候选：S8 Spring Session 多实例；S9 Playwright 进 CI；S10 k6 基准。

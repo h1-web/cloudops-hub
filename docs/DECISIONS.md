@@ -153,4 +153,17 @@ S3 之后的切片：让管理员按动作、结果、对象类型与时间范�
 
 **未纳入本切片**：真实 KMS/密钥服务引用、凭据输入 HTTP 接口与审计事件、HTTP 适配器带凭据/鉴权头、按租户的熔断限流、可观测性、Spring Session 多实例、Playwright、k6。
 
+## S7 · 可观测性：指标与调度线程的关联标识（2026-12-18）
+
+项目已有 Actuator 依赖，但部署只暴露 `/health`，后台任务没有指标、日志里只有零散的 `tenantId/jobId` 文本。S7 增加最小但可解释的可观测性：Micrometer 业务指标 + 后台调度线程的 `traceId` MDC 传播 + Prometheus 端点；不引入 Grafana 服务、不引 Tracing 后端。
+
+| 决策 | 背景与采用方案 | 取舍及验证依据 |
+| --- | --- | --- |
+| 业务指标（Micrometer Core） | 用 Spring Boot 自动配置的 `MeterRegistry`（`micrometer-core` 已随 actuator 在类路径），新增 `SyncMetrics` 组件集中定义并埋点：`cloudops.sync.jobs.executed`（counter，tag `outcome=SUCCEEDED|FAILED|DISCARDED`）、`cloudops.sync.jobs.claimed`（counter）、`cloudops.sync.execution.duration`（timer，按 outcome）、`cloudops.sync.retries.queued`（counter）、`cloudops.sync.expired.recovered`（counter）、`cloudops.audit.query.duration`（timer）、`cloudops.cloud.http.read.duration`（timer，tag `outcome=ok|failed`）。埋点放在 `SyncJobRunner`（run 成功/失败/丢弃、recoverExpired）、`SyncJobService.retry`、`AuditLogQueryService.list`、`HttpCloudInstanceReader.readVmInstances`。 | 指标名与 tag 稳定、低基数（不把 tenantId/jobId 放进 tag，避免基数爆炸）；用 `@Timer` 手工计时而不是 AOP，减少新依赖与代理风险。无 Spring 上下文时可传 `SimpleMeterRegistry` 单测验证注册。 |
+| 调度线程的 traceId | 新增 `TraceContext` 工具（`openScope()` 返回 AutoCloseable，设置 MDC `traceId` 并在线程本地生成 16 位十六进制随机 id），在 `SyncJobScheduler` 的 `runPendingJobs` 每轮任务外层与 `recoverExpiredJobs` 外层建立 scope，确保后台线程日志也带同一条 `traceId`；`SyncJobRunner` 的日志行加 `traceId={}` 字段由 `TraceContext.currentTraceId()` 读取。 | 调度线程是独立线程池，MDC 不会自动继承请求线程的值；显式 `openScope` 并在 finally 清理由测试断言“进入 scope 有 traceId、退出后清理、并行两个 scope 互不干扰”。不引入 `micrometer-tracing`（需额外 bridge/后端与 OTel 依赖，本机离线缓存没有 `micrometer-tracing-bridge`），避免为了一个字段引入完整 tracing 栈。 |
+| Actuator 暴露范围 | `application.properties` 增加 `management.endpoints.web.exposure.include=health,info,prometheus` 与 `management.endpoint.prometheus.enabled=true`；`pom.xml` 新增 `micrometer-registry-prometheus`（compile，版本由 Boot BOM 管理）。现有 `/api/**` security 链不匹配 `/actuator/**`，默认对其他请求不做拦截；演示仍只暴露回环端口，部署建议由运维限制 `/actuator/**` 访问。 | 不新增自定义 security 链（避免改动已验证的 `/api/**` 行为），把访问控制在 ADR 与部署文档里写明；`prometheus` 端点由 `micrometer-registry-prometheus` 自动配置。验证：`SimpleMeterRegistry` 单测 + 无数据库回归中 `CloudopsHubApplicationTests` 上下文仍可加载。 |
+| 文档与范围 | `PROJECT_CONTEXT.md` 增加“可观测性”小节（指标清单、traceId 说明、Actuator 暴露）；`PROGRESS.md` 记录 S7。不做 Prometheus/Grafana docker-compose、不做 OTel 后端与告警规则。 | 与 ADR 一致：先有指标和稳定标识，接入外部监控留待有真实部署环境时再评估，避免交付无法在本机验证的编排文件。 |
+
+**未纳入本切片**：Prometheus/Grafana 编排与告警、OpenTelemetry/Tracing 后端、按租户的指标标签、HTTP 适配器的重试/熔断事件指标（已有 duration/outcome，更细的 retry 计数留后续）、Spring Session 多实例、Playwright、k6。
+
 变更已采纳的技术路线时，记录日期、背景、考虑过的选项、取舍、落地状态和相关提交。保留原决策与新决策的关系，便于追溯已有实现。

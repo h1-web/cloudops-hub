@@ -8,6 +8,7 @@ import com.cloudopshub.audit.service.AuditLogWriter;
 import com.cloudopshub.audit.service.AuditWriteException;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReadException;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReadException.Reason;
+import com.cloudopshub.common.observability.SyncMetrics;
 import com.cloudopshub.inventory.service.CloudResourceImportService;
 import com.cloudopshub.sync.mapper.SyncJobMapper;
 import com.cloudopshub.sync.mapper.SyncJobMapper.ClaimedJob;
@@ -19,6 +20,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.support.SimpleTransactionStatus;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -44,7 +46,9 @@ class SyncJobRunnerTest {
 	private final CloudResourceImportService inventory = mock(CloudResourceImportService.class);
 	private final AuditLogWriter audit = mock(AuditLogWriter.class);
 	private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
-	private final SyncJobRunner runner = new SyncJobRunner(jobs, inventory, audit, transactions, 120);
+	private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+	private final SyncJobRunner runner = new SyncJobRunner(jobs, inventory, audit,
+			new SyncMetrics(registry), transactions, 120);
 
 	@BeforeEach
 	void transactionsHaveIndependentStatuses() {
@@ -63,6 +67,11 @@ class SyncJobRunnerTest {
 		order.verify(jobs).succeed(TENANT, JOB, 1, 0);
 		order.verify(audit).append(AuditEvent.syncExecutionSucceeded(TENANT, JOB, REQUESTER, 1));
 		verify(transactions, times(2)).commit(any());
+		org.assertj.core.api.Assertions.assertThat(
+				registry.get("cloudops.sync.jobs.executed").tag("outcome", "SUCCEEDED").counter().count())
+				.isEqualTo(1.0);
+		org.assertj.core.api.Assertions.assertThat(registry.get("cloudops.sync.jobs.claimed").counter().count())
+				.isEqualTo(1.0);
 	}
 
 	@Test

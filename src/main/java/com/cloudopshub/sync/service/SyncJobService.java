@@ -6,6 +6,7 @@ import com.cloudopshub.audit.entity.AuditEvent;
 import com.cloudopshub.audit.service.AuditLogWriter;
 import com.cloudopshub.cloudaccount.service.CloudAccountNotFoundException;
 import com.cloudopshub.cloudaccount.service.CloudAccountService;
+import com.cloudopshub.common.observability.SyncMetrics;
 import com.cloudopshub.common.persistence.MySqlDuplicateKey;
 import com.cloudopshub.sync.mapper.SyncJobMapper;
 import com.cloudopshub.sync.mapper.SyncJobMapper.SyncJobResultRow;
@@ -21,13 +22,15 @@ public class SyncJobService {
 	private final CloudAccountService accounts;
 	private final SyncJobMapper jobs;
 	private final AuditLogWriter audit;
+	private final SyncMetrics metrics;
 
 	public SyncJobService(TenantMemberService members, CloudAccountService accounts, SyncJobMapper jobs,
-			AuditLogWriter audit) {
+			AuditLogWriter audit, SyncMetrics metrics) {
 		this.members = members;
 		this.accounts = accounts;
 		this.jobs = jobs;
 		this.audit = audit;
+		this.metrics = metrics;
 	}
 
 	@Transactional
@@ -70,6 +73,7 @@ public class SyncJobService {
 				SyncJobRetryPolicy.RETRYABLE_FAILURES) == 1) {
 			long requesterId = jobs.findRequesterUserId(tenantId, jobId);
 			audit.append(AuditEvent.syncJobRetried(tenantId, jobId, userId, requesterId, executionNumber));
+			metrics.retryQueued();
 			return RetryResult.QUEUED;
 		}
 		return jobs.existsInTenant(tenantId, jobId) ? RetryResult.CONFLICT : RetryResult.NOT_FOUND;

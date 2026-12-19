@@ -17,6 +17,7 @@ import com.cloudopshub.cloudaccount.adapter.CloudInstanceReadException.Reason;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.AccountReference;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.Status;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReader.VmInstanceSnapshot;
+import com.cloudopshub.common.observability.SyncMetrics;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
 import io.github.resilience4j.retry.Retry;
@@ -45,6 +46,7 @@ public class HttpCloudInstanceReader implements CloudInstanceReader {
 	private final Duration readTimeout;
 	private final Retry retry;
 	private final CircuitBreaker breaker;
+	private final SyncMetrics metrics;
 	private final ObjectMapper json = new ObjectMapper();
 
 	@Autowired
@@ -53,18 +55,20 @@ public class HttpCloudInstanceReader implements CloudInstanceReader {
 			@Value("${cloudops.cloud.http.connect-timeout-ms:1000}") long connectTimeoutMs,
 			@Value("${cloudops.cloud.http.read-timeout-ms:2000}") long readTimeoutMs,
 			@Value("${cloudops.cloud.http.max-attempts:3}") int maxAttempts,
-			@Value("${cloudops.cloud.http.failure-rate-threshold:50}") int failureRateThreshold) {
+			@Value("${cloudops.cloud.http.failure-rate-threshold:50}") int failureRateThreshold,
+			SyncMetrics metrics) {
 		this(baseUrl, Clock.systemUTC(), HttpClient.newBuilder()
 				.connectTimeout(Duration.ofMillis(connectTimeoutMs)).build(),
-				Duration.ofMillis(readTimeoutMs), maxAttempts, failureRateThreshold);
+				Duration.ofMillis(readTimeoutMs), maxAttempts, failureRateThreshold, metrics);
 	}
 
 	HttpCloudInstanceReader(String baseUrl, Clock clock, HttpClient client, Duration readTimeout, int maxAttempts,
-			int failureRateThreshold) {
+			int failureRateThreshold, SyncMetrics metrics) {
 		this.baseUrl = baseUrl == null ? "" : baseUrl;
 		this.clock = clock;
 		this.client = client;
 		this.readTimeout = readTimeout;
+		this.metrics = metrics;
 		this.retry = Retry.of("cloud-http-read", RetryConfig.custom()
 				.maxAttempts(Math.max(1, maxAttempts))
 				.waitDuration(Duration.ofMillis(50))
@@ -77,9 +81,11 @@ public class HttpCloudInstanceReader implements CloudInstanceReader {
 				.build());
 	}
 
-	static HttpCloudInstanceReader forTesting(String baseUrl, Clock clock, int maxAttempts, long readTimeoutMs) {
+	static HttpCloudInstanceReader forTesting(String baseUrl, Clock clock, int maxAttempts, long readTimeoutMs,
+			SyncMetrics metrics) {
 		return new HttpCloudInstanceReader(baseUrl, clock, HttpClient.newBuilder()
-				.connectTimeout(Duration.ofMillis(1000)).build(), Duration.ofMillis(readTimeoutMs), maxAttempts, 50);
+				.connectTimeout(Duration.ofMillis(1000)).build(), Duration.ofMillis(readTimeoutMs), maxAttempts, 50,
+				metrics);
 	}
 
 	@Override
@@ -90,15 +96,26 @@ public class HttpCloudInstanceReader implements CloudInstanceReader {
 		if (baseUrl.isBlank()) {
 			throw new CloudInstanceReadException(Reason.HTTP_READ_FAILED, "HTTP cloud provider base URL is not configured");
 		}
+		long startedAt = System.nanoTime();
 		var decorated = CircuitBreaker.decorateSupplier(breaker,
 				Retry.decorateSupplier(retry, () -> fetch(account)));
 		try {
-			return decorated.get();
+			var snapshots = decorated.get();
+			recordMetrics("ok", startedAt);
+			return snapshots;
 		} catch (CloudInstanceReadException exception) {
+			recordMetrics("failed", startedAt);
 			throw exception;
 		} catch (RuntimeException exception) {
+			recordMetrics("failed", startedAt);
 			throw new CloudInstanceReadException(Reason.HTTP_READ_FAILED,
 					"HTTP cloud provider read failed", exception);
+		}
+	}
+
+	private void recordMetrics(String outcome, long startedAt) {
+		if (metrics != null) {
+			metrics.cloudHttpRead(outcome, Duration.ofNanos(System.nanoTime() - startedAt));
 		}
 	}
 

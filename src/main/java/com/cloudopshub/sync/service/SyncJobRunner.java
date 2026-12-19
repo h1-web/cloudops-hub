@@ -6,9 +6,11 @@ import com.cloudopshub.audit.service.AuditLogWriter;
 import com.cloudopshub.audit.service.AuditWriteException;
 import com.cloudopshub.cloudaccount.adapter.CloudInstanceReadException;
 import com.cloudopshub.cloudaccount.service.CloudAccountNotFoundException;
+import com.cloudopshub.common.observability.SyncMetrics;
 import com.cloudopshub.inventory.service.CloudResourceImportService;
 import com.cloudopshub.sync.mapper.SyncJobMapper;
 import com.cloudopshub.tenant.service.TenantAdminRequiredException;
+import java.time.Duration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -25,11 +27,12 @@ public class SyncJobRunner {
 	private final SyncJobMapper jobs;
 	private final CloudResourceImportService inventory;
 	private final AuditLogWriter audit;
+	private final SyncMetrics metrics;
 	private final TransactionTemplate transactions;
 	private final int leaseSeconds;
 
 	public SyncJobRunner(SyncJobMapper jobs, CloudResourceImportService inventory,
-			AuditLogWriter audit, PlatformTransactionManager transactionManager,
+			AuditLogWriter audit, SyncMetrics metrics, PlatformTransactionManager transactionManager,
 			@Value("${cloudops.sync.execution.lease-seconds:120}") int leaseSeconds) {
 		if (leaseSeconds < 1) {
 			throw new IllegalArgumentException("Sync execution lease must be at least one second");
@@ -37,6 +40,7 @@ public class SyncJobRunner {
 		this.jobs = jobs;
 		this.inventory = inventory;
 		this.audit = audit;
+		this.metrics = metrics;
 		this.transactions = new TransactionTemplate(transactionManager);
 		this.leaseSeconds = leaseSeconds;
 	}
@@ -47,6 +51,7 @@ public class SyncJobRunner {
 			if (jobs.claim(tenantId, jobId, leaseSeconds) == 0) {
 				return null;
 			}
+			metrics.jobClaimed();
 			var claimed = jobs.findClaimed(tenantId, jobId);
 			if (claimed == null) {
 				throw new IllegalStateException("Claimed sync job is missing");
@@ -58,24 +63,29 @@ public class SyncJobRunner {
 		}
 		int number = job.executionNumber();
 		Integer resourceCount = null;
+		long startedAt = System.nanoTime();
 		try {
 			var snapshots = inventory.readVmInstances(tenantId, job.cloudAccountId(), job.requestedByUserId());
 			resourceCount = snapshots.size();
+			var discarded = new boolean[1];
 			transactions.executeWithoutResult(status -> {
 				inventory.writeVmInstancesInTransaction(tenantId, job.cloudAccountId(), snapshots);
 				if (jobs.lockRunningExecution(tenantId, jobId, number) == null
 						|| jobs.succeed(tenantId, jobId, number, snapshots.size()) != 1) {
 					status.setRollbackOnly();
+					discarded[0] = true;
 					log.info("Discarded sync results tenantId={} jobId={} executionNumber={}", tenantId, jobId, number);
 					return;
 				}
 				audit.append(AuditEvent.syncExecutionSucceeded(tenantId, jobId, job.requestedByUserId(), number));
 			});
+			metrics.jobExecuted(discarded[0] ? "DISCARDED" : "SUCCEEDED", Duration.ofNanos(System.nanoTime() - startedAt));
 		} catch (AuditWriteException | TransactionException exception) {
 			// Leave recovery to the lease scanner when audit fails or the transaction outcome is uncertain.
 			throw exception;
 		} catch (RuntimeException exception) {
 			recordFailure(tenantId, jobId, job.requestedByUserId(), number, resourceCount, exception);
+			metrics.jobExecuted("FAILED", Duration.ofNanos(System.nanoTime() - startedAt));
 		}
 	}
 
@@ -109,6 +119,7 @@ public class SyncJobRunner {
 					if (jobs.expire(job.tenantId(), job.id(), job.executionNumber(), SyncJobRetryPolicy.INTERRUPTED) == 1) {
 						audit.append(AuditEvent.syncExecutionInterrupted(job.tenantId(), job.id(),
 								job.requestedByUserId(), job.executionNumber()));
+						metrics.expiredRecovered();
 					}
 				});
 			} catch (RuntimeException exception) {
