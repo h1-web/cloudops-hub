@@ -1,5 +1,7 @@
 package com.cloudopshub.identity;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.UUID;
 
 import com.cloudopshub.identity.mapper.PlatformUserCredentialMapper;
@@ -55,13 +57,17 @@ class SpringSessionJdbcIntegrationTest {
 			String csrfToken = JsonPath.read(csrfResult.getResponse().getContentAsString(), "$.token");
 
 			// 2) Login with the SESSION cookie; session id is rotated on authentication.
+			// formField (not param) sets application/x-www-form-urlencoded, which the login
+			// authenticationDetailsSource requires.
 			MvcResult loginResult = mvc.perform(post("/api/v1/auth/login")
 							.cookie(sessionCookie)
 							.header(csrfHeader, csrfToken)
-							.param("username", username).param("password", password))
+							.formField("username", username).formField("password", password))
 					.andExpect(status().isOk()).andReturn();
 			Cookie authenticatedCookie = sessionCookie(loginResult);
-			String sessionId = authenticatedCookie.getValue();
+			// Spring Session's DefaultCookieSerializer base64-encodes the session id in the cookie.
+			String sessionId = new String(Base64.getDecoder().decode(authenticatedCookie.getValue()),
+					StandardCharsets.UTF_8);
 
 			String principal = jdbc.queryForObject(
 					"SELECT PRINCIPAL_NAME FROM SPRING_SESSION WHERE SESSION_ID = ?", String.class, sessionId);
@@ -83,9 +89,9 @@ class SpringSessionJdbcIntegrationTest {
 					.andExpect(status().isOk()).andReturn();
 			String freshHeader = JsonPath.read(freshCsrf.getResponse().getContentAsString(), "$.headerName");
 			String freshToken = JsonPath.read(freshCsrf.getResponse().getContentAsString(), "$.token");
-			Cookie currentCookie = sessionCookie(freshCsrf);
 
-			mvc.perform(post("/api/v1/auth/logout").cookie(currentCookie)
+			// Re-use the same SESSION cookie: an existing session is not re-issued a cookie.
+			mvc.perform(post("/api/v1/auth/logout").cookie(authenticatedCookie)
 							.header(freshHeader, freshToken))
 					.andExpect(status().isNoContent());
 			assertThat(jdbc.queryForObject(

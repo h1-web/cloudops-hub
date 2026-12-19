@@ -4,23 +4,30 @@ import java.sql.SQLException;
 import java.util.Locale;
 import java.util.UUID;
 
-import com.cloudopshub.audit.entity.AuditEvent;
-import com.cloudopshub.audit.entity.AuditEvent.Action;
-import com.cloudopshub.audit.service.AuditLogWriter;
+import com.cloudopshub.audit.entity.AuditLog;
+import com.cloudopshub.audit.mapper.AuditLogMapper;
 import com.cloudopshub.audit.service.AuditWriteException;
 import com.cloudopshub.identity.security.PlatformUserDetails;
 import com.cloudopshub.identity.service.PlatformUserService;
 import com.cloudopshub.tenant.service.TenantService;
+import org.apache.ibatis.executor.Executor;
+import org.apache.ibatis.mapping.MappedStatement;
+import org.apache.ibatis.plugin.Interceptor;
+import org.apache.ibatis.plugin.Intercepts;
+import org.apache.ibatis.plugin.Invocation;
+import org.apache.ibatis.plugin.Signature;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -28,9 +35,6 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.doThrow;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -41,20 +45,22 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ActiveProfiles("mysql-it")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 @AutoConfigureMockMvc
+@Import(TenantCreationIntegrationTest.AuditFaultConfiguration.class)
 class TenantCreationIntegrationTest {
 	private final MockMvc mockMvc;
 	private final PlatformUserService platformUserService;
 	private final TenantService tenantService;
 	private final JdbcTemplate jdbc;
-	@MockitoSpyBean private AuditLogWriter auditWriter;
+	private final AuditFaultInterceptor auditFault;
 
 	@Autowired
 	TenantCreationIntegrationTest(MockMvc mockMvc, PlatformUserService platformUserService, TenantService tenantService,
-			JdbcTemplate jdbc) {
+			JdbcTemplate jdbc, AuditFaultInterceptor auditFault) {
 		this.mockMvc = mockMvc;
 		this.platformUserService = platformUserService;
 		this.tenantService = tenantService;
 		this.jdbc = jdbc;
+		this.auditFault = auditFault;
 	}
 
 	@Test
@@ -127,13 +133,12 @@ class TenantCreationIntegrationTest {
 		String code = "audit-rollback-" + UUID.randomUUID();
 		String username = "audit-creator-" + UUID.randomUUID();
 		long creatorId = platformUserService.createUser(username).getId();
-		doThrow(new AuditWriteException(new IllegalStateException("audit fixture"))).doCallRealMethod()
-				.when(auditWriter).append(any(AuditEvent.class));
+		auditFault.enable();
 		try {
 			assertThatThrownBy(() -> tenantService.createTenant(code, "审计失败回滚公司", creatorId))
 					.isInstanceOf(AuditWriteException.class);
 		} finally {
-			doCallRealMethod().when(auditWriter).append(any(AuditEvent.class));
+			auditFault.disable();
 		}
 		try {
 			assertThat(countTenants(code)).isZero();
@@ -156,5 +161,42 @@ class TenantCreationIntegrationTest {
 				.content("""
 						{"code":"%s","displayName":" 测试公司 "}
 						""".formatted(code));
+	}
+
+	@TestConfiguration(proxyBeanMethods = false)
+	static class AuditFaultConfiguration {
+		@Bean
+		AuditFaultInterceptor auditFaultInterceptor() {
+			return new AuditFaultInterceptor();
+		}
+	}
+
+	/**
+	 * Forces the audit_log insert to fail by rewriting the target id to a non-positive value,
+	 * reusing the same trick as SyncJobIntegrationTest.InsertBarrier.
+	 */
+	@Intercepts(@Signature(type = Executor.class, method = "update", args = {MappedStatement.class, Object.class}))
+	static class AuditFaultInterceptor implements Interceptor {
+		private volatile boolean failing;
+
+		void enable() {
+			failing = true;
+		}
+
+		void disable() {
+			failing = false;
+		}
+
+		@Override
+		public Object intercept(Invocation invocation) throws Throwable {
+			var statement = (MappedStatement) invocation.getArgs()[0];
+			if (failing && statement.getId().equals(AuditLogMapper.class.getName() + ".insert")
+					&& invocation.getArgs()[1] instanceof AuditLog row) {
+				invocation.getArgs()[1] = new AuditLog(row.tenantId(), row.actorType(), row.actorUserId(), row.action(),
+						row.targetType(), -1, row.outcome(), row.reasonCode(), row.requestedByUserId(), row.executionNumber());
+				return invocation.proceed();
+			}
+			return invocation.proceed();
+		}
 	}
 }

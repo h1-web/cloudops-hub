@@ -272,6 +272,7 @@ class TenantMemberIntegrationTest {
 	}
 
 	@Test
+	@Transactional(propagation = Propagation.NOT_SUPPORTED)
 	void concurrentDemotionsNeverLeaveATenantWithoutAnAdmin() throws Exception {
 		long tenantId = createTenant("Concurrent demotion tenant");
 		long adminA = platformUserService.createUser("concurrent-admin-a-" + UUID.randomUUID()).getId();
