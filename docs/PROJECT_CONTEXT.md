@@ -32,6 +32,7 @@ CloudOps Hub 是一个模拟企业研发环境的多租户云资源管理平台�
 | 前端 | React、TypeScript、Vite 与 pnpm。正式本机演示由 Spring Boot 提供前端生产 `dist` 和同源 `/api/v1`。同步重试超时后刷新任务状态，企业角色查询超时后可人工重查。 [前端构建入口](../frontend/package.json) · [部署手册](DEPLOYMENT.md) |
 | 测试 | 有 [Spring 上下文冒烟测试](../src/test/java/com/cloudopshub/CloudopsHubApplicationTests.java)、[Web 层测试](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerTest.java)，以及通过 `mysql-it` 和显式开关启用的 [Web 到 MySQL 集成测试](../src/test/java/com/cloudopshub/tenant/controller/TenantMemberControllerIntegrationTest.java) 与数据层回归。 |
 | 浏览器验收 | Windows 上使用 PowerShell、Node.js、Edge CDP、回环同源网关及独立 MySQL 库。A01–A10 在两套空库上各完整实测一次，范围为登录、租户角色、资源、同步、审计和退出等关键路径。Day 20 的 44 项全量矩阵继续作为业务联调历史证据。 [操作手册](ACCEPTANCE.md) · [Day 20 矩阵](PROGRESS.md#实测结果与证据边界) |
+| E2E（S9） | `e2e/` 下的 Playwright 测试由 GitHub Actions `e2e` job 在 CI 中运行（MySQL 8.0.42 + SeedSmokeFixtures + 同源网关 + Chromium），覆盖 A01–A10 关键路径；`tools/acceptance` 的 Windows Edge CDP 脚本保留为历史证据与本机验收路径。本机无 Node，Playwright 未在本机运行。 [S9 决策](DECISIONS.md#s9--playwright-端到端测试进入-ci2026-12-18) · [e2e 说明](../e2e/README.md) |
 
 ## 当前架构
 

@@ -36,10 +36,10 @@ import tools.jackson.databind.ObjectMapper;
 
 public final class SeedSmokeFixtures {
     private static final Pattern TARGET = Pattern.compile(
-            "jdbc:mysql://127\\.0\\.0\\.1:([1-9][0-9]{0,4})/(cloudops_(?:day21_e2e|demo)_[a-f0-9]{8,16})");
+            "jdbc:mysql://127\\.0\\.0\\.1:([1-9][0-9]{0,4})/(cloudops_(?:day21_e2e|demo|e2e)_[a-f0-9]{8,16})");
     private static final String OPTIONS =
             "?sslMode=DISABLED&allowPublicKeyRetrieval=true&connectTimeout=5000&socketTimeout=15000";
-    private static final List<String> VERSIONS = IntStream.rangeClosed(1, 9)
+    private static final List<String> VERSIONS = IntStream.rangeClosed(1, 14)
             .mapToObj(Integer::toString).toList();
     private static final String PAGE_ACCOUNT = "smoke-page";
     private static final String PAGE_REGION = "smoke-fixture";
@@ -61,7 +61,8 @@ public final class SeedSmokeFixtures {
                 verifyDemo(config);
                 System.out.println("DEMO_SCHEMA_OK");
             } else {
-                require(config.schema.startsWith("cloudops_day21_e2e_"), "smoke-schema-required");
+                require(config.schema.startsWith("cloudops_day21_e2e_") || config.schema.startsWith("cloudops_e2e_"),
+                        "smoke-schema-required");
                 serve(config);
                 System.out.println("SMOKE_SERVER_READY");
             }

@@ -36,3 +36,14 @@ build/
 .env
 .env.*
 !.env.example
+
+### S9 Playwright E2E runtime artifacts ###
+e2e/node_modules/
+e2e/playwright-report/
+e2e/test-results/
+e2e/boot/
+e2e/classes/
+e2e/fixture.json
+e2e/server-ready.txt
+e2e/server.log
+e2e/gateway.log

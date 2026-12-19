@@ -779,3 +779,28 @@ S7 之后的切片，目标见 [S8 决策](DECISIONS.md#s8--spring-session-jdbc-
 
 - 推送后在 GitHub Actions 验证 V10–V14 迁移、Testcontainers 会话测试、S1–S8 全量与前端构建。
 - 下一片候选：S9 Playwright 进 CI；S10 k6 基准。
+
+## S9 · Playwright 端到端测试进入 CI（2026-12-18）
+
+S8 之后的切片，目标见 [S9 决策](DECISIONS.md#s9--playwright-端到端测试进入-ci2026-12-18)。把关键 A01–A10 路径做成跨平台 Playwright 用例，作为 GitHub Actions `e2e` job 运行；保留 `tools/acceptance` 的 Edge CDP 脚本作历史证据。按新节奏实现+测试一起跑；本机无 Node/pnpm，Playwright 与 CI 编排无法在本机执行。
+
+### 实际改动
+
+- 新增 `e2e/`：`package.json`（`@playwright/test` 1.66.1，独立 npm，不改前端 `pnpm-lock.yaml`）、`playwright.config.ts`（Chromium、`E2E_BASE_URL` 默认 `http://127.0.0.1:18080`、失败保留 trace/截图、HTML 报告）、`tests/smoke.spec.ts`（8 个 test：A01 登录刷新、A02 双企业角色、A04 登记账号、A05/A06 双企业同步+同名 vm-001 隔离、A03 成员隐藏入口+服务端 403、A07 20+1 资源分页、A08/A09 失败重试+审计操作者/原发起人、A10 退出后 401）、`README.md`。
+- 用例从 `E2E_FIXTURE_FILE`（`SeedSmokeFixtures` 写出的 `fixture.json`）和 `CLOUDOPS_SMOKE_LOGIN_A/B` 读身份/密码，不硬编码；顺序与原 `browser-smoke.mjs` 一致（用例共享服务端状态，A05 注册的 `mock-acct-a` 供 A07 期望 21 条资源）。
+- `.github/workflows/ci.yml` 新增 `e2e` job（`needs: [backend, frontend]`）：`docker run --network host mysql:8.0.42`（host 网络让 `CURRENT_USER()` 为 `user@127.0.0.1`，满足 `SeedSmokeFixtures` 校验）→ 创建 `cloudops_e2e_<12hex>` 库与最小权限账号（run: SELECT/INSERT/UPDATE；flyway: + CREATE/ALTER/INDEX/REFERENCES）→ 从 MySQL 查 `@@server_uuid`/`@@datadir` → `mvnw package -DskipTests` + `pnpm build` → 解压 JAR 并用 `javac --release 17 -encoding UTF-8` 编译 `SeedSmokeFixtures` 后 `seed` → `serve`（18080）→ `acceptance-gateway.mjs`（18081，同源提供 `dist` 并代理 `/api`）→ `npm install --no-save` + `npx playwright install --with-deps chromium` → `npx playwright test` → 上传 `playwright-report`；`if: always()` 清理容器。
+- **`tools/acceptance/SeedSmokeFixtures.java` 同步修正**：`TARGET` 正则新增 `cloudops_e2e_` 前缀、`serve` 的库名前缀校验接受 `cloudops_e2e_`、`VERSIONS` 由 1..9 改为 1..14（S2–S8 新增了 V10–V14，原列表已过时，CI 迁移校验会失败）。
+- `.gitignore` 增加 e2e 运行产物（`node_modules/`、报告、`boot/`、`classes/`、`fixture.json`、日志）。
+- `docs/PROJECT_CONTEXT.md` 增 E2E 行；`docs/DECISIONS.md` 追加 S9 ADR。
+
+### 实际检查
+
+- 无数据库全量回归（本机 JDK 17、Maven Wrapper 3.10.2）：
+  `.\mvnw.cmd --offline --batch-mode --no-transfer-progress '-Dcloudops.mysql.integration=false' '-Dcloudops.demo.init=false' test`
+  结果：**315 项，255 通过，60 跳过，0 失败，0 错误**（S9 未改 Java 测试）。
+- 未覆盖项：本机无 Node/pnpm，`e2e` 的 Playwright 用例、`ci.yml` 的 `e2e` job（MySQL/Docker/Playwright 编排）**未在本机执行**，仅做了静态检查（配置、选择器与真实 UI 文本/`id`/`aria-labelledby` 人工核对）；首次推送后由 CI 验证，若有选择器/环境问题按 CI 输出修复。
+
+### 下一步
+
+- 推送后在 GitHub Actions 观察 `backend`/`frontend`/`e2e` 三个 job，按失败输出修复（同一切片闭环）。
+- 下一片候选：S10 k6 基准（需要 Node/k6 环境，同样靠 CI 运行）。

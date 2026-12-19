@@ -180,4 +180,17 @@ S3 之后的切片：让管理员按动作、结果、对象类型与时间范�
 
 **未纳入本切片**：Redis 会话/缓存、多实例负载均衡与网关配置、`/actuator/**` 安全限制、Playwright、k6。
 
+## S9 · Playwright 端到端测试进入 CI（2026-12-18）
+
+现有浏览器验收是 Windows 专用的“PowerShell + Edge CDP + 本机 MySQL”脚本（`tools/acceptance`），只能本机手动跑，不进入 CI；S8 的 Spring Session 与前端构建也还没有自动化端到端证据。S9 增加一套跨平台的 Playwright E2E，作为 GitHub Actions 的独立 `e2e` job 运行。
+
+| 决策 | 背景与采用方案 | 取舍及验证依据 |
+| --- | --- | --- |
+| 测试栈与位置 | 新增 `e2e/` 目录：`package.json`（devDependency `@playwright/test` 1.66.1，`type: module`）、`playwright.config.ts`（`webServer` 不启用，由 CI 先起应用；`use.baseURL` 来自 `E2E_BASE_URL` 默认 `http://127.0.0.1:18080`）、`tests/`（spec 文件）与 `seed/SeedE2E.java`（复用 `tools/acceptance/SeedSmokeFixtures` 的 `seed` 模式造夹具）。`e2e/README.md` 说明本地运行方式（需本机 Node + MySQL + 后端）。 | Playwright 跨平台且 GitHub Actions 官方支持；不引入 Selenium/自研 CDP。`e2e/` 不加入 `frontend` 的 pnpm workspace（独立 `npm install --no-save @playwright/test`），避免改动前端锁文件（本机无 Node 无法重新生成 `pnpm-lock.yaml`，改锁文件风险大）。 |
+| CI e2e job 编排 | `.github/workflows/ci.yml` 新增 `e2e` job（依赖 `backend` 与 `frontend` 成功后运行）：① `mysql:8.0.42` 服务容器（healthcheck）；② `mvnw package -DskipTests` 打 JAR；③ 在 `frontend/` 装依赖并 `pnpm run build` 得 `dist`；④ 用 `SeedSmokeFixtures seed` 在 CI MySQL 上初始化（设置 `CLOUDOPS_SMOKE_DB_URL=jdbc:mysql://127.0.0.1:3306/cloudops_e2e`、运行/迁移账号、夹具密码等最小环境变量，`CLOUDOPS_SMOKE_DB_SERVER_UUID/DATADIR` 从 CI MySQL 读取）；⑤ `SeedSmokeFixtures serve` 启动应用（同源提供 `dist` 与 `/api/v1`、启用同步调度），等待 `SMOKE_SERVER_READY`；⑥ `npx playwright install --with-deps chromium`；⑦ `npx playwright test` 走 A01–A10 精简版；⑧ 上传 `e2e/playwright-report`。 | 复用已验收的 Java 夹具与 `serve` 入口，避免在 Node 里重写造数。`SeedSmokeFixtures` 的 `TARGET` 正则与版本列表（VERSIONS 1..9）来自 Day 21，S9 时点已新增 V10–V14，需要把正则放宽到 `cloudops_e2e` 并把版本列表改为与最新迁移一致（1..14），这是对 `tools/acceptance/SeedSmokeFixtures.java` 的实质性更新，已记录在 `PROGRESS.md`。CI 里 `CLOUDOPS_SMOKE_*` 的 UUID/datadir 通过 `docker exec`/`docker inspect` 或 MySQL 查询取得，不新增第三方动作。 |
+| 用例范围 | Playwright spec 覆盖与 `docs/ACCEPTANCE.md` A01–A10 等价的精简关键路径：A01 登录并刷新恢复；A02 双企业切换与角色徽标；A03 普通成员隐藏管理入口且服务端拒绝（403 `TENANT_ADMIN_REQUIRED`）；A04 登记模拟云账号；A05 双企业同步至 SUCCEEDED + 页面渲染；A06 同名 `vm-001` 隔离；A07 20+1 分页与筛选；A08 失败任务重试；A09 审计责任主体（操作者/原发起人）；A10 退出后受保护接口 401。 | 复用 `tools/acceptance` 的测试数据/断言思路，不复制其 CDP 实现；`tools/acceptance` 保留为历史证据与 Windows 本机验收路径，不删除。 |
+| 本机验证边界 | 本机无 Node/pnpm，**Playwright 用例与 CI 编排无法在本机执行**；本轮只做静态检查（TS 语法、配置、与真实 UI 选择器的人工核对）并把运行交给 CI。 | 与前面切片一致：PROGRESS 如实记录“本机未运行，留待 CI”；若首次 CI 暴露选择器/环境问题，按 CI 输出修复（同一闭环）。 |
+
+**未纳入本切片**：Playwright 截图对比/视觉回归、跨浏览器矩阵（仅 Chromium）、k6 基准、把 `tools/acceptance` CDP 脚本删掉、`frontend` 自身单测框架（Vitest）。
+
 变更已采纳的技术路线时，记录日期、背景、考虑过的选项、取舍、落地状态和相关提交。保留原决策与新决策的关系，便于追溯已有实现。

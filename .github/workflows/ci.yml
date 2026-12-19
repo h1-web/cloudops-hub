@@ -40,3 +40,142 @@ jobs:
           cache-dependency-path: frontend/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
+
+  e2e:
+    name: Playwright E2E (A01-A10 key paths)
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Build backend JAR
+        run: ./mvnw --batch-mode --no-transfer-progress -DskipTests package
+
+      - name: Build frontend dist
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Start MySQL 8.0.42 on the host network
+        run: |
+          docker run -d --name e2e-mysql --network host \
+            -e MYSQL_ROOT_PASSWORD=root-e2e-pw \
+            -e MYSQL_DATABASE=cloudops \
+            mysql:8.0.42
+          for i in $(seq 1 60); do
+            if docker exec e2e-mysql mysqladmin ping -h127.0.0.1 -uroot -proot-e2e-pw --silent; then break; fi
+            sleep 2
+          done
+
+      - name: Create the dedicated e2e schema and least-privilege users
+        id: db
+        run: |
+          RUN_ID=$(python3 - <<'PY'
+          import secrets
+          print(secrets.token_hex(6))
+          PY
+          )
+          echo "run_id=${RUN_ID}" >> "$GITHUB_OUTPUT"
+          SCHEMA="cloudops_e2e_${RUN_ID}"
+          echo "schema=${SCHEMA}" >> "$GITHUB_OUTPUT"
+          docker exec -i e2e-mysql mysql -h127.0.0.1 -uroot -proot-e2e-pw <<SQL
+          CREATE DATABASE \`${SCHEMA}\` CHARACTER SET utf8mb4;
+          CREATE USER 'e2e_run'@'127.0.0.1' IDENTIFIED BY 'e2e-run-pw';
+          CREATE USER 'e2e_flyway'@'127.0.0.1' IDENTIFIED BY 'e2e-flyway-pw';
+          GRANT SELECT, INSERT, UPDATE ON \`${SCHEMA}\`.* TO 'e2e_run'@'127.0.0.1';
+          GRANT SELECT, INSERT, UPDATE, CREATE, ALTER, INDEX, REFERENCES ON \`${SCHEMA}\`.* TO 'e2e_flyway'@'127.0.0.1';
+          SQL
+          SERVER_UUID=$(docker exec e2e-mysql mysql -h127.0.0.1 -uroot -proot-e2e-pw -N -e 'SELECT @@server_uuid')
+          DATADIR=$(docker exec e2e-mysql mysql -h127.0.0.1 -uroot -proot-e2e-pw -N -e 'SELECT @@datadir')
+          {
+            echo "server_uuid=${SERVER_UUID}"
+            echo "datadir=${DATADIR}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Compile and seed the E2E fixtures
+        env:
+          CLOUDOPS_SMOKE_DB_URL: jdbc:mysql://127.0.0.1:3306/${{ steps.db.outputs.schema }}
+          CLOUDOPS_SMOKE_DB_USER: e2e_run
+          CLOUDOPS_SMOKE_DB_PASSWORD: e2e-run-pw
+          CLOUDOPS_SMOKE_FLYWAY_USER: e2e_flyway
+          CLOUDOPS_SMOKE_FLYWAY_PASSWORD: e2e-flyway-pw
+          CLOUDOPS_SMOKE_DB_SERVER_UUID: ${{ steps.db.outputs.server_uuid }}
+          CLOUDOPS_SMOKE_DB_DATADIR: ${{ steps.db.outputs.datadir }}
+          CLOUDOPS_SMOKE_RUN_ID: ${{ steps.db.outputs.run_id }}
+          CLOUDOPS_SMOKE_LOGIN_A: e2e-login-a-0123456789
+          CLOUDOPS_SMOKE_LOGIN_B: e2e-login-b-0123456789
+          CLOUDOPS_SMOKE_FIXTURE_FILE: ${{ github.workspace }}/e2e/fixture.json
+        run: |
+          mkdir -p e2e/boot e2e/classes
+          unzip -q target/cloudops-hub-0.0.1-SNAPSHOT.jar -d e2e/boot
+          CP="e2e/boot/BOOT-INF/classes:e2e/boot/BOOT-INF/lib/*"
+          javac --release 17 -encoding UTF-8 -cp "$CP" -d e2e/classes tools/acceptance/SeedSmokeFixtures.java
+          java -Dfile.encoding=UTF-8 -cp "e2e/classes:$CP" SeedSmokeFixtures seed
+
+      - name: Start the backend (same-origin API + scheduler)
+        env:
+          CLOUDOPS_SMOKE_DB_URL: jdbc:mysql://127.0.0.1:3306/${{ steps.db.outputs.schema }}
+          CLOUDOPS_SMOKE_DB_USER: e2e_run
+          CLOUDOPS_SMOKE_DB_PASSWORD: e2e-run-pw
+          CLOUDOPS_SMOKE_DB_SERVER_UUID: ${{ steps.db.outputs.server_uuid }}
+          CLOUDOPS_SMOKE_DB_DATADIR: ${{ steps.db.outputs.datadir }}
+          CLOUDOPS_SMOKE_RUN_ID: ${{ steps.db.outputs.run_id }}
+          CLOUDOPS_SMOKE_APP_PORT: '18080'
+          CLOUDOPS_SMOKE_READY_FILE: ${{ github.workspace }}/e2e/server-ready.txt
+        run: |
+          CP="e2e/classes:e2e/boot/BOOT-INF/classes:e2e/boot/BOOT-INF/lib/*"
+          nohup java -Dfile.encoding=UTF-8 -cp "$CP" SeedSmokeFixtures serve > e2e/server.log 2>&1 &
+          for i in $(seq 1 60); do
+            if [ -f e2e/server-ready.txt ]; then break; fi
+            sleep 2
+          done
+          test -f e2e/server-ready.txt
+
+      - name: Start the same-origin gateway (serves frontend/dist, proxies /api)
+        run: |
+          nohup node tools/acceptance/acceptance-gateway.mjs frontend/dist 18080 18081 > e2e/gateway.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS -o /dev/null http://127.0.0.1:18081/; then break; fi
+            sleep 1
+          done
+          curl -fsS -o /dev/null http://127.0.0.1:18081/
+
+      - name: Install Playwright dependencies
+        working-directory: e2e
+        run: |
+          npm install --no-save
+          npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E
+        working-directory: e2e
+        env:
+          E2E_BASE_URL: http://127.0.0.1:18081
+          E2E_FIXTURE_FILE: ${{ github.workspace }}/e2e/fixture.json
+          CLOUDOPS_SMOKE_LOGIN_A: e2e-login-a-0123456789
+          CLOUDOPS_SMOKE_LOGIN_B: e2e-login-b-0123456789
+        run: npx playwright test
+
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: e2e/playwright-report
+
+      - name: Stop MySQL
+        if: always()
+        run: docker rm -f e2e-mysql || true
