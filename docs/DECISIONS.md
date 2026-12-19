@@ -166,4 +166,18 @@ S3 之后的切片：让管理员按动作、结果、对象类型与时间范�
 
 **未纳入本切片**：Prometheus/Grafana 编排与告警、OpenTelemetry/Tracing 后端、按租户的指标标签、HTTP 适配器的重试/熔断事件指标（已有 duration/outcome，更细的 retry 计数留后续）、Spring Session 多实例、Playwright、k6。
 
+## S8 · Spring Session JDBC 多实例会话（2026-12-18）
+
+当前会话是 `HttpSession`（内存），多实例部署时同一 Cookie 落到不同实例会失效，CSRF Token 也会不一致。`DECISIONS.md` 早先记录“Redis 留待后续评估”；S8 选择 Spring Session JDBC：复用同一个 MySQL，零新基础设施，换实例仍能读同一会话。
+
+| 决策 | 背景与采用方案 | 取舍及验证依据 |
+| --- | --- | --- |
+| Spring Session JDBC 而非 Redis | 引入 `spring-boot-starter-session-jdbc`（Boot 4.0.10 管理，内部 `spring-session-jdbc` 4.0.6）。会话、CSRF Token（已存 HttpSession）随会话一起落到 `SPRING_SESSION`/`SPRING_SESSION_ATTRIBUTES`；Cookie 仍 `HttpOnly`/`SameSite=Lax`/`Path=/`、30 分钟空闲超时不变，但 Spring Session 默认 Cookie 名为 `SESSION`（不是 `JSESSIONID`）。 | 项目 `DECISIONS.md` 明确“优先验证 MySQL 上的正确性，Redis 待明确缓存需求”；JDBC 不新增运维组件、可用 MySQL 事务与隔离。代价是会话语义导入 JDBC 会话，认证请求多一次 DB 读写（可接受）。验证：真库集成测试断言登录后会话行存在、带同一 Cookie 的 `/auth/me` 仍 200、退出后会话行删除。 |
+| 表结构与迁移 | 新增 `V14__create_spring_session_tables.sql`，照抄 Spring Session 4.x 的 `schema-mysql.sql`（`SPRING_SESSION`：`PRIMARY_ID CHAR(36)`、`SESSION_ID CHAR(36)`、`CREATION_TIME`/`LAST_ACCESS_TIME`/`EXPIRY_TIME BIGINT`、`MAX_INACTIVE_INTERVAL INT`、`PRINCIPAL_NAME VARCHAR(100)`，唯一索引 `SPRING_SESSION_IX1(SESSION_ID)`、索引 `IX2(EXPIRY_TIME)`、`IX3(PRINCIPAL_NAME)`；`SPRING_SESSION_ATTRIBUTES`：`SESSION_PRIMARY_ID`、`ATTRIBUTE_NAME VARCHAR(200)`、`ATTRIBUTE_BYTES BLOB`，外键 `ON DELETE CASCADE`）。`spring.session.jdbc.initialize-schema=never`，由 Flyway 负责建表。 | 不在运行时用 Spring Session 的 schema 脚本初始化（与“表结构变更只通过 Flyway 迁移”的规范一致）。表名/列名必须大写，Spring Session 的 MySQL 查询按字面引用它们。验证：V14 在真库执行、`SPRING_SESSION` 行在登录后出现。 |
+| 配置与安全链兼容 | Boot 4 已无 `spring.session.store-type`（实测 jar 的配置元数据只有 `spring.session.jdbc.*` 与 `spring.session.timeout`）；只要 `spring-boot-starter-session-jdbc` 在类路径且有 `DataSource`，`JdbcSessionAutoConfiguration` 自动生效。`application.properties` 仅设 `spring.session.jdbc.initialize-schema=never`；`ApiSecurityConfiguration` 不改：`HttpSessionCsrfTokenRepository`、`changeSessionId()` 固定攻击防护、登录/退出流程都作用于共享会话。 | 不改安全链能最大限度保留已验证的 401/403/CSRF 契约；Spring Session 的 `SessionRepositoryFilter` 自动包装 `HttpServletRequest.getSession()`。Spring Session 的 Cookie 名是 `SESSION` 而非 `JSESSIONID`（`DefaultCookieSerializer`），Cookie 属性 `HttpOnly`/`SameSite=Lax`/`Path=/` 与超时仍由 `server.servlet.session.*` / `spring.session.timeout` 映射。 |
+| 既有 MockMvc 集成测试兼容 | `@AutoConfigureMockMvc` 默认把 `FilterRegistrationBean`（含 `springSessionRepositoryFilter`）加入 MockMvc 链，Spring Session 的 `getSession()` 返回 `HttpSessionWrapper` 而不是 `MockHttpSession`，会使既有 6 个 `@SpringBootTest + @AutoConfigureMockMvc` 集成测试里的 `(MockHttpSession)` 强转失败。因此在 `src/test/resources/application-mysql-it.properties` 设置 `spring.autoconfigure.exclude=org.springframework.boot.session.jdbc.autoconfigure.JdbcSessionAutoConfiguration`，让既有集成测试保持内存 `MockHttpSession` 语义；新增 `SpringSessionJdbcIntegrationTest` 用 `@SpringBootTest(properties = "spring.autoconfigure.exclude=")` 重新启用 Spring Session JDBC，并以 `SESSION` Cookie（而非 `MockHttpSession`）驱动登录/CSRF/退出。 | 这是 S8 对测试基础设施的必要调整，属于 ADR 明确的事故风险规避；真实多实例与 Cookie 流程由该测试在 CI 的 MySQL 上验证。 |
+| 多实例说明与测试 | 本机无法真正跑两个实例；`SpringSessionJdbcIntegrationTest` 在启用 Spring Session JDBC 的 Spring 上下文中验证：登录后 `SPRING_SESSION` 行存在且 `PRINCIPAL_NAME` 为用户名、`SPRING_SESSION_ATTRIBUTES` 有属性、带同一 `SESSION` Cookie 的 `/auth/me` 仍返回 200、退出后该会话行被删除。真正多实例（负载均衡下同一 Cookie 落到不同 JVM）在 CI/部署环境验证。 | ADR 诚实记录：本地只验证会话由内存迁到 JDBC 行并可经 Cookie 读取，多实例网关与 Redis 替代方案未验证。测试 `@EnabledIfSystemProperty(named = "cloudops.mysql.integration", matches = "true")`，本机无 MySQL 时跳过。 |
+
+**未纳入本切片**：Redis 会话/缓存、多实例负载均衡与网关配置、`/actuator/**` 安全限制、Playwright、k6。
+
 变更已采纳的技术路线时，记录日期、背景、考虑过的选项、取舍、落地状态和相关提交。保留原决策与新决策的关系，便于追溯已有实现。

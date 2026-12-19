@@ -108,6 +108,8 @@ React 启动和刷新时调用 `GET /api/v1/auth/me`。接口返回 200 时显�
 
 会话空闲超时为 30 分钟，登录成功更新会话 ID，认证会话中的密码和哈希已擦除。`JSESSIONID` 使用 `HttpOnly`、`SameSite=Lax` 和 `Path=/`。默认配置 `Secure=true`，本机 `local` profile 绑定回环地址并设置 `Secure=false`，便于通过 Vite 同源代理使用 HTTP。浏览器在每次提交登录或退出前获取 CSRF Token。 [会话配置](../src/main/resources/application.properties) · [本地配置](../src/main/resources/application-local.properties) · [认证测试](../src/test/java/com/cloudopshub/identity/AuthenticationControllerTest.java)
 
+S8 起，会话改由 Spring Session JDBC 存到 MySQL 的 `SPRING_SESSION` / `SPRING_SESSION_ATTRIBUTES`（V14 迁移建表，`spring.session.jdbc.initialize-schema=never`），Cookie 名为 `SESSION`（Spring Session 默认），属性仍由 `server.servlet.session.*` 与 `spring.session.timeout` 映射（`HttpOnly`、`SameSite=Lax`、`Path=/`、30 分钟）。多个应用实例读到同一会话与 CSRF Token。既有 MockMvc 集成测试在 `application-mysql-it.properties` 中排除 `JdbcSessionAutoConfiguration` 以保留内存 `MockHttpSession` 语义；`SpringSessionJdbcIntegrationTest` 重新启用并用 `SESSION` Cookie 验证。 [S8 决策](DECISIONS.md#s8--spring-session-jdbc-多实例会话2026-12-18)
+
 ## 所属企业列表契约
 
 Day 8 已实现 `GET /api/v1/auth/me/tenants`。请求无查询参数和请求体，浏览器携带同源会话 Cookie。服务端使用当前会话的可信平台用户 ID 查询成员关系，只返回该用户所属的企业，按企业 ID 数值升序排列。响应使用 JSON，并设置 `Cache-Control: no-store`。 [租户列表查询](../src/main/java/com/cloudopshub/tenant/mapper/TenantMemberMapper.java)

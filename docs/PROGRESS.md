@@ -755,3 +755,27 @@ S6 之后的切片，目标见 [S7 决策](DECISIONS.md#s7--可观测性指标�
 
 - 推送后在 GitHub Actions 验证 S1–S7 全量（含 V10–V13、Testcontainers、前端构建）。
 - 下一片候选：S8 Spring Session 多实例；S9 Playwright 进 CI；S10 k6 基准。
+
+## S8 · Spring Session JDBC 多实例会话（2026-12-18）
+
+S7 之后的切片，目标见 [S8 决策](DECISIONS.md#s8--spring-session-jdbc-多实例会话2026-12-18)。把 HTTP 会话从内存迁到 MySQL，使任意实例可读同一会话与 CSRF Token；按新节奏实现+测试一起跑。
+
+### 实际改动
+
+- `pom.xml` 新增 `spring-boot-starter-session-jdbc`（Boot 4.0.10 管理；含 `spring-session-jdbc` 4.0.6）。
+- 新增 `V14__create_spring_session_tables.sql`：照抄 Spring Session 4.x `schema-mysql.sql` 建 `SPRING_SESSION`（`PRIMARY_ID CHAR(36)` 主键、`SESSION_ID CHAR(36)` 唯一索引 `SPRING_SESSION_IX1`、`CREATION_TIME`/`LAST_ACCESS_TIME`/`EXPIRY_TIME BIGINT`、`MAX_INACTIVE_INTERVAL INT`、`PRINCIPAL_NAME VARCHAR(100)` + `IX2`/`IX3`）与 `SPRING_SESSION_ATTRIBUTES`（`SESSION_PRIMARY_ID` 外键 `ON DELETE CASCADE`、`ATTRIBUTE_NAME VARCHAR(200)`、`ATTRIBUTE_BYTES BLOB`）。表/列名按 Spring Session 查询要求大写。
+- `application.properties` 增加 `spring.session.jdbc.initialize-schema=never`（Boot 4 已无 `spring.session.store-type`，`JdbcSessionAutoConfiguration` 在类路径 + DataSource 时自动生效）。
+- **既有 MockMvc 集成测试兼容**：`@AutoConfigureMockMvc` 会把 `springSessionRepositoryFilter` 加入过滤器链，Spring Session 的 `getSession()` 返回 `HttpSessionWrapper` 而非 `MockHttpSession`，会使既有 6 个 `@SpringBootTest + @AutoConfigureMockMvc` 测试的 `(MockHttpSession)` 强转失败。因此在 `src/test/resources/application-mysql-it.properties` 增加 `spring.autoconfigure.exclude=org.springframework.boot.session.jdbc.autoconfigure.JdbcSessionAutoConfiguration`；新增 `SpringSessionJdbcIntegrationTest` 用 `@SpringBootTest(properties = "spring.autoconfigure.exclude=")` 重新启用 Spring Session JDBC，改用 `SESSION` Cookie 驱动登录/CSRF/退出（不再用 `MockHttpSession`），断言 `SPRING_SESSION` 行/`PRINCIPAL_NAME`/属性行存在、同 Cookie 的 `/auth/me` 200、退出后会话行删除。
+- `docs/PROJECT_CONTEXT.md` 会话说明更新为 S8；`docs/DECISIONS.md` 追加 S8 ADR。
+
+### 实际检查
+
+- 按新节奏未单独跑“先红”。无数据库全量回归：
+  `.\mvnw.cmd --offline --batch-mode --no-transfer-progress '-Dcloudops.mysql.integration=false' '-Dcloudops.demo.init=false' test`
+  结果：**315 项，255 通过，60 跳过，0 失败，0 错误**（新增 `SpringSessionJdbcIntegrationTest` 1 项按开关跳过；其余既有测试在加依赖后仍通过）。
+- 未覆盖项：本机无 MySQL/Docker，`SpringSessionJdbcIntegrationTest` 与 V14 迁移未在本机执行（留待 CI）；真实多实例负载均衡下同一 Cookie 落到不同 JVM 未验证；Redis 会话/缓存未做；本机无 Node/pnpm，前端未改未构建。
+
+### 下一步
+
+- 推送后在 GitHub Actions 验证 V10–V14 迁移、Testcontainers 会话测试、S1–S8 全量与前端构建。
+- 下一片候选：S9 Playwright 进 CI；S10 k6 基准。
