@@ -1,6 +1,7 @@
 package com.cloudopshub;
 
 import com.cloudopshub.audit.mapper.AuditLogMapper;
+import com.cloudopshub.cloudaccount.credential.CloudAccountCredentialMapper;
 import com.cloudopshub.cloudaccount.mapper.CloudAccountMapper;
 import com.cloudopshub.identity.mapper.PlatformUserMapper;
 import com.cloudopshub.identity.mapper.PlatformUserCredentialMapper;
@@ -23,6 +24,9 @@ class CloudopsHubApplicationTests {
 
 	@MockitoBean
 	private CloudAccountMapper cloudAccountMapper;
+
+	@MockitoBean
+	private CloudAccountCredentialMapper cloudAccountCredentialMapper;
 
 	@MockitoBean
 	private CloudResourceMapper cloudResourceMapper;

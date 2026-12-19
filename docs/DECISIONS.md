@@ -139,4 +139,18 @@ S3 之后的切片：让管理员按动作、结果、对象类型与时间范�
 
 **未纳入本切片**：真实厂商鉴权/凭据引用（S6）、按租户的熔断/限流、分页式资源列表读取（一次返回全部）、HTTP 适配器的浏览器端到端验证、可观测性（S7）、Spring Session 多实例（S8）、Playwright（S9）、k6（S10）。
 
+## S6 · 凭据加密与密钥轮换（2026-12-18）
+
+`PROJECT_CONTEXT.md` 从 Day 11 起就要求“云账号禁止明文存储凭据、优先保存密钥服务引用；确需存储时加密、密钥分离并支持轮换”。S6 交付首版本地凭据存储：`cloud_account_credential` 表、AES-256-GCM 加密、密钥版本与轮换接口；不引入外部 KMS。
+
+| 决策 | 背景与采用方案 | 取舍及验证依据 |
+| --- | --- | --- |
+| 数据模型 V13 | 新增 `cloud_account_credential`：`cloud_account_id BIGINT` 主键兼外键 → `cloud_account(id)` `ON DELETE RESTRICT`；`key_version INT NOT NULL`；`ciphertext VARBINARY(2048) NOT NULL`（AES-GCM 密文+12 字节 IV+16 字节 tag 合一）；`created_at`、`updated_at DATETIME(6)`。另 `tenant_id BIGINT NOT NULL` 引用 `tenant(id)`（租户归属显式化，便于按租户列/删）。每账号至多一条凭据。 | 与 `platform_user_credential` 的“主键兼外键”模式一致，`RESTRICT` 阻止删除有凭据的账号。密文列 `VARBINARY` 便于直接存二进制；`key_version` 让轮换可识别旧密文。不存明文、不存哈希（凭据需要可逆解密给适配器用）。 |
+| 加密与密钥来源 | `CredentialCipher`（纯 Java，`javax.crypto`）使用 AES-256-GCM，随机 96-bit IV 每次加密重新生成，密文布局 `[iv:12][ciphertext+tag]`。密钥环通过 `cloudops.credentials.keys.<版本>=<32 字节密钥的 Base64>` 注入，`cloudops.credentials.active-key-version` 标记当前版本；密钥不入库不入仓库，本机/CI 由环境变量注入。`LocalCredentialStore` 实现 `CredentialStore` 接口（`store`、`read`、`rotate`、`delete`），解密失败/密钥缺失抛 `CredentialAccessException`。 | 不引入外部 KMS 依赖（真实厂商接入另议），但用接口隔离便于替换。**未配置密钥时不阻塞应用启动**（演示环境不需要凭据）：仅在调用凭据存储时抛带明确信息的 `CredentialAccessException`；配置了非法密钥（非 Base64 或长度不是 32 字节）则在 bean 构造时失败。轮换 `rotate` 用当前 active 版本重新加密同一明文并更新 `key_version`；旧版本密文仍可按其 `key_version` 从密钥环解密。验证：单元测试覆盖“加密后密文不含明文、同一明文两次加密结果不同（随机 IV）、错误密钥无法解密、版本切换后旧版本仍可解密、旋转后 key_version 更新且解密得到同一明文”。 |
+| 凭据不泄漏 | 凭据只经 `CredentialStore` 存取；HTTP 适配器（S5）不读凭据——本切片不把凭据传入 `CloudInstanceReader`（保持 S5 契约不变）；`CloudAccountResponse`、审计事件、日志、错误消息不包含任何凭据字段。测试用“抓取所有响应 JSON/审计行/异常消息均不包含明文”的断言。 | 不做“顺手加个 Authorization header”——需要时在 S7/S8 以上单独设计。只要明文存在于内存（`secret` 参数）不落到响应/日志即可。 |
+| 管理接口 | 不新增 HTTP 接口（首版没有“登记带凭据的账号”的 UI/契约）。`CredentialStore` 仅被测试与后续切片（真实厂商接入）调用；`rotate` 提供为 service 方法，供运维/脚本与测试使用。 | 避免把“凭据输入”带入 HTTP 攻击面（需额外的加密传输/权限/审计设计）。`PROJECT_CONTEXT.md` 写明该范围。 |
+| 测试与证据 | 新增 `CredentialCipherTest`（纯单测，无 Spring）、`LocalCredentialStoreTest`（真 MySQL，`@ActiveProfiles("mysql-it")`，按开关跳过——验证 V13 迁移、插入/读取/轮换/删除、跨租户隔离、密钥版本）；`CloudopsHubApplicationTests` 需 mock 新增的 mapper（若引入 Spring bean）。 | 与项目一贯“故障注入 + 真库”做法一致；纯加密测试本机可直接跑。本机无 Docker/MySQL 时真库用例按开关跳过，如实记录。 |
+
+**未纳入本切片**：真实 KMS/密钥服务引用、凭据输入 HTTP 接口与审计事件、HTTP 适配器带凭据/鉴权头、按租户的熔断限流、可观测性、Spring Session 多实例、Playwright、k6。
+
 变更已采纳的技术路线时，记录日期、背景、考虑过的选项、取舍、落地状态和相关提交。保留原决策与新决策的关系，便于追溯已有实现。

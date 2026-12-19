@@ -706,3 +706,26 @@ S5 首轮提交后复查 ADR，发现三条已承诺但未落地的项，补齐�
 - **配置项显式化**：`application.properties` 增加 `cloudops.cloud.http.base-url`（空）、`connect-timeout-ms=1000`、`read-timeout-ms=2000`、`max-attempts=3`、`failure-rate-threshold=50`，与 `@Value` 默认一致，便于部署覆盖。
 
 验证：`HttpCloudInstanceReaderTest` 9 项通过；无数据库全量回归 **296 项，241 通过，55 跳过，0 失败，0 错误**（较 S5 首轮 +2 项）。
+
+## S6 · 凭据加密与密钥轮换（2026-12-18）
+
+S5 之后的切片，目标见 [S6 决策](DECISIONS.md#s6--凭据加密与密钥轮换2026-12-18)。首版本地凭据存储：AES-256-GCM 加密、密钥版本与轮换，凭据不进入响应/日志/审计。按新节奏（实现+测试一起跑，未单独跑“先红”一轮）。
+
+### 实际改动
+
+- 新增 `V13__create_cloud_account_credential.sql`：`cloud_account_credential`（`cloud_account_id` 主键兼外键 `RESTRICT`、`tenant_id` 外键、`key_version INT > 0`、`ciphertext VARBINARY(2048)`、`created_at`/`updated_at`）。
+- 新增 `cloudaccount.credential` 包：`CredentialCipher`（AES-256-GCM，每次加密随机 96-bit IV，密文 `[iv:12][ciphertext||tag]`，按版本解密）；`CredentialKeyring`（`cloudops.credentials.keys=<ver>:<base64>,...` 与 `active-key-version`，空配置允许、畸形配置构造期失败）；`CredentialStore` 接口与 `LocalCredentialStore`（`store`/`read`/`rotate`/`delete`，事务内 upsert、按租户隔离）；`CloudAccountCredentialMapper`（按 `(tenant_id, cloud_account_id)` 查询/插入/更新/删除）；`CredentialAccessException`。
+- `application.properties` 增加 `cloudops.credentials.active-key-version=1` 与空的 `cloudops.credentials.keys=`（演示不配密钥，调用凭据存储时才失败）。
+- `CloudopsHubApplicationTests` 补 `@MockitoBean CloudAccountCredentialMapper`。
+- 测试：`CredentialCipherTest` 7 项（往返、密文不含明文、随机 IV 两次密文不同、错误密钥/篡改密文失败、旧版本密钥解密、缺失/错长/非 Base64 密钥、畸形密文）；`CredentialKeyringTest` 2 项（版本解析与 active 选择、空密钥环与畸形条目）；`LocalCredentialStoreTest` 4 项真库（密文不含明文+读回、缺失即失败、轮换保持明文、租户隔离；`@EnabledIfSystemProperty` 按开关跳过）。
+- `docs/PROJECT_CONTEXT.md` 凭据说明更新为 S6 实现；`docs/DECISIONS.md` 追加 S6 ADR。
+
+### 实际检查
+
+- 按新节奏**未单独跑“先红”**：直接实现 + 写测试一起跑（`CredentialCipherTest`/`CredentialKeyringTest` 9 项通过；全量无数据库回归 **309 项，250 通过，59 跳过，0 失败，0 错误**）。
+- 未覆盖项：本机无 MySQL/Docker，`LocalCredentialStoreTest` 4 项真库用例与 V13 迁移按开关跳过（留待 CI）；本机无 Node/pnpm，前端未改未构建；凭据输入 HTTP 接口、HTTP 适配器读取凭据、外部 KMS 引用未实现（按 ADR 明示留后续切片）。
+
+### 下一步
+
+- 推送后在 GitHub Actions 验证 V10–V13 迁移、Testcontainers、并发/过滤/凭据集成用例与前端构建。
+- 下一片候选：S7 可观测性（Micrometer/Tracing + Grafana）；S8 Spring Session 多实例；S9 Playwright 进 CI；S10 k6 基准。
