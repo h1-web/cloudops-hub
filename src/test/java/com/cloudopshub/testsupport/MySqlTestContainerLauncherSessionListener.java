@@ -1,46 +1,43 @@
 package com.cloudopshub.testsupport;
 
-import java.util.Arrays;
-
-import org.junit.jupiter.api.extension.BeforeAllCallback;
-import org.junit.jupiter.api.extension.ExtensionContext;
-import org.springframework.test.context.ActiveProfiles;
+import org.junit.platform.launcher.LauncherSession;
+import org.junit.platform.launcher.LauncherSessionListener;
 import org.testcontainers.mysql.MySQLContainer;
 
 /**
- * Auto-registered JUnit extension (via {@code META-INF/services}) that starts one MySQL 8
- * container for the whole test JVM when a class uses the {@code mysql-it} profile and
- * {@code CLOUDOPS_MYSQL_IT_*} is not supplied. Existing environment variables keep precedence so
- * the documented local and CI acceptance flows continue to work against a pre-provisioned database.
+ * Starts one MySQL 8 container for the whole test JVM when {@code CLOUDOPS_MYSQL_IT_*} is not
+ * supplied and {@code -Dcloudops.mysql.integration=true} is set.
+ *
+ * <p>Registered via {@code META-INF/services/org.junit.platform.launcher.LauncherSessionListener}.
+ * A launcher-session listener runs before any test context is created, unlike a
+ * {@code BeforeAllCallback} registered through ServiceLoader, which runs after the declarative
+ * {@code SpringExtension} and is therefore too late for the datasource URL to resolve.
  *
  * <p>The container URL/user/password are published as the same {@code CLOUDOPS_MYSQL_IT_*}
  * system properties that {@code application-mysql-it.properties} resolves via {@code ${...}}.
  */
-public class MySqlTestContainerExtension implements BeforeAllCallback {
+public class MySqlTestContainerLauncherSessionListener implements LauncherSessionListener {
 
 	private static final String ENV_URL = "CLOUDOPS_MYSQL_IT_URL";
 	private static final String ENV_USERNAME = "CLOUDOPS_MYSQL_IT_USERNAME";
 	private static final String ENV_PASSWORD = "CLOUDOPS_MYSQL_IT_PASSWORD";
+	private static final String INTEGRATION_PROPERTY = "cloudops.mysql.integration";
 	private static MySQLContainer container;
 
 	@Override
-	public void beforeAll(ExtensionContext context) {
-		if (!usesMysqlItProfile(context) || System.getenv(ENV_URL) != null) {
+	public void launcherSessionOpened(LauncherSession session) {
+		if (!"true".equals(System.getProperty(INTEGRATION_PROPERTY)) || databaseConfigured()) {
 			return;
 		}
 		start();
 	}
 
-	private static boolean usesMysqlItProfile(ExtensionContext context) {
-		ActiveProfiles profiles = context.getRequiredTestClass().getAnnotation(ActiveProfiles.class);
-		return profiles != null && Arrays.asList(profiles.value()).contains("mysql-it");
+	private static boolean databaseConfigured() {
+		return System.getenv(ENV_URL) != null || System.getProperty(ENV_URL) != null;
 	}
 
-	void startForTest() {
-		start();
-	}
-
-	private static synchronized void start() {
+	/** Package-visible for the diagnostic test. */
+	static synchronized void start() {
 		if (container != null) {
 			return;
 		}

@@ -16,9 +16,8 @@ class MySqlTestContainerExtensionTest {
 		if (System.getenv("CLOUDOPS_MYSQL_IT_URL") != null) {
 			return; // a pre-provisioned database is available; the fallback path is not reached
 		}
-		MySqlTestContainerExtension extension = new MySqlTestContainerExtension();
 		try {
-			extension.startForTest();
+			MySqlTestContainerLauncherSessionListener.start();
 		} catch (IllegalStateException exception) {
 			assertThat(exception.getMessage()).contains("CLOUDOPS_MYSQL_IT_URL")
 					.contains("Docker daemon");
